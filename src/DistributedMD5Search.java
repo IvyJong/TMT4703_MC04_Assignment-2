@@ -154,6 +154,16 @@ public final class DistributedMD5Search {
         }
         System.out.printf(Locale.ROOT, "End-to-end time: %.9f seconds%n",
                 outcome.endToEndNanos / 1_000_000_000.0);
+        if (outcome.cancellationAckNanos < 0) {
+            System.out.println("Cancellation acknowledgement time: N/A (no cancellation was required)");
+        } else {
+            String ackStatus = outcome.cancellationAcknowledged
+                    ? "all reachable servers acknowledged"
+                    : "not all reachable servers acknowledged";
+            System.out.printf(Locale.ROOT,
+                    "Cancellation acknowledgement time: %.9f seconds (%s)%n",
+                    outcome.cancellationAckNanos / 1_000_000_000.0, ackStatus);
+        }
         System.out.println("===============================================");
     }
 
@@ -249,6 +259,7 @@ public final class DistributedMD5Search {
             List<ServerResult> results = new ArrayList<>(); // Collect final reports from servers.
             boolean incomplete = false; // Track any failure or timeout during the search.
             String detail = null; // Hold an explanation if the search cannot finish normally.
+            TerminationInfo terminationInfo = null; // Measure the time taken to receive stop acknowledgements.
 
             System.out.println("Target MD5: " + config.targetHash);
             System.out.println("Password length: " + config.passwordLength);
@@ -287,20 +298,15 @@ public final class DistributedMD5Search {
 
             if (tasks.isEmpty()) {
                 return new SearchOutcome(SearchStatus.INCOMPLETE, null, null, -1, -1L,
-                        results, System.nanoTime() - startedAt, detail);
+                        results, System.nanoTime() - startedAt, detail, -1L, false);
             }
 
             // A server failed to start, so stop any jobs accepted by the other servers.
             if (incomplete) {
-                for (RemoteTask task : tasks) {
-                    if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                        task.result = cancelTask(task, jobId);
-                        if (task.result.status == SearchStatus.RUNNING
-                                || task.result.status == SearchStatus.FAILED) {
-                            detail = "A server could not start, and cancellation was not "
-                                    + "acknowledged by " + task.serverId + ".";
-                        }
-                    }
+                terminationInfo = cancelRunningTasks(tasks, jobId);
+                if (!terminationInfo.acknowledged) {
+                    detail = "A server could not start, and cancellation was not acknowledged by "
+                            + terminationInfo.unacknowledgedServerId + ".";
                 }
             }
 
@@ -315,10 +321,10 @@ public final class DistributedMD5Search {
                 if (System.nanoTime() >= deadline) { // Stop waiting when the search deadline passes.
                     incomplete = true;
                     detail = "Search timed out after " + timeoutMillis + " ms.";
-                    for (RemoteTask task : tasks) {
-                        if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                            task.result = cancelTask(task, jobId);
-                        }
+                    terminationInfo = cancelRunningTasks(tasks, jobId);
+                    if (!terminationInfo.acknowledged) {
+                        detail += " Cancellation was not acknowledged by "
+                                + terminationInfo.unacknowledgedServerId + ".";
                     }
                     break;
                 }
@@ -333,6 +339,8 @@ public final class DistributedMD5Search {
                     try {
                         ServerResult current = task.service.getSearchResult(jobId); // Ask this server for progress.
                         task.result = current; // Keep its newest report locally.
+                        task.reachable = true; // The server answered this RMI call.
+                        task.terminationAcknowledged = current.status != SearchStatus.RUNNING;
                         if (current.status == SearchStatus.FOUND) { // A match ends the distributed search.
                             matchFound = true;
                         } else if (current.status == SearchStatus.FAILED
@@ -343,6 +351,8 @@ public final class DistributedMD5Search {
                     } catch (RemoteException e) {
                         task.result = failedResult(jobId, task.serverId,
                                 SearchStatus.FAILED, e.getMessage());
+                        task.reachable = false; // The server did not answer this RMI call.
+                        task.terminationAcknowledged = false;
                         incomplete = true;
                         serverFailureDetected = true;
                         detail = "A server connection was lost while the search was active.";
@@ -352,30 +362,20 @@ public final class DistributedMD5Search {
                 if (matchFound) { // Ask any still-running servers to stop their workers.
                     // Notify every other participating server and collect its
                     // final counters after its local workers stop.
-                    for (RemoteTask task : tasks) {
-                        if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                            task.result = cancelTask(task, jobId);
-                            if (task.result.status == SearchStatus.RUNNING
-                                    || task.result.status == SearchStatus.FAILED) {
-                                detail = "A match was found, but cancellation was not "
-                                        + "acknowledged by " + task.serverId + ".";
-                            }
-                        }
+                    terminationInfo = cancelRunningTasks(tasks, jobId);
+                    if (!terminationInfo.acknowledged) {
+                        detail = "A match was found, but cancellation was not acknowledged by "
+                                + terminationInfo.unacknowledgedServerId + ".";
                     }
                     break;
                 }
 
                 if (serverFailureDetected) {
                     // Stop the remaining workers because the complete search can no longer finish.
-                    for (RemoteTask task : tasks) {
-                        if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                            task.result = cancelTask(task, jobId);
-                            if (task.result.status == SearchStatus.RUNNING
-                                    || task.result.status == SearchStatus.FAILED) {
-                                detail = "A server failed, and cancellation was not "
-                                        + "acknowledged by " + task.serverId + ".";
-                            }
-                        }
+                    terminationInfo = cancelRunningTasks(tasks, jobId);
+                    if (!terminationInfo.acknowledged) {
+                        detail = "A server failed, and cancellation was not acknowledged by "
+                                + terminationInfo.unacknowledgedServerId + ".";
                     }
                     break;
                 }
@@ -387,10 +387,10 @@ public final class DistributedMD5Search {
                         Thread.currentThread().interrupt();
                         incomplete = true;
                         detail = "Coordinator was interrupted while waiting for servers.";
-                        for (RemoteTask task : tasks) {
-                            if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                                task.result = cancelTask(task, jobId);
-                            }
+                        terminationInfo = cancelRunningTasks(tasks, jobId);
+                        if (!terminationInfo.acknowledged) {
+                            detail += " Cancellation was not acknowledged by "
+                                    + terminationInfo.unacknowledgedServerId + ".";
                         }
                         break;
                     }
@@ -422,19 +422,48 @@ public final class DistributedMD5Search {
                     found == null ? null : found.serverId,
                     found == null ? -1 : found.workerId,
                     found == null ? -1L : found.threadId,
-                    results, System.nanoTime() - startedAt, detail);
+                    results, System.nanoTime() - startedAt, detail,
+                    terminationInfo == null ? -1L : terminationInfo.acknowledgementNanos,
+                    terminationInfo != null && terminationInfo.acknowledged);
+        }
+
+        private TerminationInfo cancelRunningTasks(List<RemoteTask> tasks, String jobId) {
+            long startedAt = System.nanoTime(); // Start timing before requesting any cancellations.
+            for (RemoteTask task : tasks) {
+                task.expectedAcknowledgement = task.reachable; // Count servers reachable when cleanup begins.
+            }
+            for (RemoteTask task : tasks) {
+                if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                    task.result = cancelTask(task, jobId); // Ask this server to stop and return its final status.
+                }
+            }
+
+            String unacknowledgedServerId = null;
+            for (RemoteTask task : tasks) {
+                if (task.expectedAcknowledgement && !task.terminationAcknowledged
+                        && unacknowledgedServerId == null) {
+                    unacknowledgedServerId = task.serverId; // Remember the first server with no final response.
+                }
+            }
+            return new TerminationInfo(System.nanoTime() - startedAt,
+                    unacknowledgedServerId == null, unacknowledgedServerId);
         }
 
         private ServerResult cancelTask(RemoteTask task, String jobId) {
             // Ask the server to stop its local workers and return its final counters.
             try {
                 ServerResult result = task.service.cancelSearch(jobId); // Request a stop and final counters.
+                task.reachable = true; // The remote call returned, even if its result was empty.
                 if (result != null && result.status != SearchStatus.RUNNING) {
+                    task.terminationAcknowledged = true; // The server returned a final status after the request.
                     return result;
                 }
+                task.terminationAcknowledged = false; // A missing or RUNNING result is not an acknowledgement.
                 return result == null ? failedResult(jobId, task.serverId,
                         SearchStatus.FAILED, "Cancellation acknowledgement was empty.") : result;
             } catch (RemoteException e) {
+                task.reachable = false; // The server could not be contacted for cancellation.
+                task.terminationAcknowledged = false; // The coordinator did not receive a server response.
                 return failedResult(jobId, task.serverId,
                         SearchStatus.FAILED,
                         "Cancellation call failed: " + e.getMessage());
@@ -518,6 +547,9 @@ public final class DistributedMD5Search {
         final String serverId; // Name used in progress and error reports.
         final SearchService service; // RMI connection used to contact this server.
         ServerResult result; // Most recent report received from this server.
+        boolean reachable = true; // Whether the coordinator can currently receive an RMI response.
+        boolean terminationAcknowledged; // True after a final status is received from this server.
+        boolean expectedAcknowledgement; // Whether the server was reachable when cleanup began.
 
         RemoteTask(String serverId, SearchService service) {
             this.serverId = serverId; // Remember which server this task represents.
@@ -534,11 +566,14 @@ public final class DistributedMD5Search {
         final List<ServerResult> serverResults; // Final report from each server.
         final long endToEndNanos; // Total time measured by the coordinator.
         final String detail; // Optional explanation for an incomplete result.
+        final long cancellationAckNanos; // Time from termination requests until final responses arrive.
+        final boolean cancellationAcknowledged; // Whether every participating server returned a final status.
 
         SearchOutcome(SearchStatus status, String password, String foundServerId,
                       int foundWorkerId, long foundThreadId,
                       List<ServerResult> results,
-                      long elapsedNanos, String detail) {
+                      long elapsedNanos, String detail,
+                      long cancellationAckNanos, boolean cancellationAcknowledged) {
             this.status = status; // Save the combined final state.
             this.password = password; // Save the matching candidate if there is one.
             this.foundServerId = foundServerId; // Save the server that found it.
@@ -547,6 +582,21 @@ public final class DistributedMD5Search {
             this.serverResults = results; // Keep all server counters and statuses for output.
             this.endToEndNanos = elapsedNanos; // Save total coordinator elapsed time.
             this.detail = detail; // Save any failure or timeout explanation.
+            this.cancellationAckNanos = cancellationAckNanos; // Save the termination acknowledgement duration.
+            this.cancellationAcknowledged = cancellationAcknowledged; // Save whether all servers responded.
+        }
+    }
+
+    private static final class TerminationInfo {
+        final long acknowledgementNanos; // Time spent waiting for final server responses.
+        final boolean acknowledged; // True only when every participating server replied with a final status.
+        final String unacknowledgedServerId; // First server that did not provide a final response, if any.
+
+        TerminationInfo(long acknowledgementNanos, boolean acknowledged,
+                        String unacknowledgedServerId) {
+            this.acknowledgementNanos = acknowledgementNanos; // Save the measured duration.
+            this.acknowledged = acknowledged; // Save whether all servers replied.
+            this.unacknowledgedServerId = unacknowledgedServerId; // Save the server needing attention.
         }
     }
 }

@@ -175,14 +175,20 @@ threads per server must be 1 through 10.
 
 TIMEOUTS AND FAILURE HANDLING
 -----------------------------------------------------------------------------------------------
-The client allows up to 10 seconds for an individual RMI call. A search has a
+1. The client allows up to 10 seconds for an individual RMI call. A search has a
 30-minute overall deadline. When the deadline is reached, the client asks the
 servers to stop and reports `INCOMPLETE` if it did not receive a match or finish
 the full search. Each server waits up to 15 seconds for its local workers to
 stop after a cancellation request.
 
+2. The client also prints `Cancellation acknowledgement time` when it requests
+servers to stop. This is measured by the coordinator from the start of the
+cancellation requests until it has checked the participating servers' final
+responses. The output states whether all reachable servers acknowledged. It
+shows `N/A` when no cancellation was needed.
+
 For a short timeout demonstration, set the overall deadline in milliseconds.
-This example uses a 5-second limit:
+This example uses a 5-second limit and run in client terminal:
 
     java "-Dmd5search.timeoutMillis=5000" DistributedMD5Search 9031d22f97fae8eef8a331c11bae5ba4 5 2 10
 
