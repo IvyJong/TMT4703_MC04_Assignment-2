@@ -1,41 +1,180 @@
-# How to Run MD5Search
-## A. Run the Java Program (this is for test 2- and  3-char hash)
-1. Open the project folder in VS Code.
-2. Open the terminal
-3. Compile the Java program: 
--->type the command in teminal <--
-=======================================
-   javac -d src src/MD5Search.java
-=======================================
+Distributed Multithreaded MD5 Search
+====================================
 
-4. Run the program:
-=============================================================
-   java -cp src MD5Search <hash> <threads> <passwordLength>
-============================================================= 
+WHAT THE PROGRAMS DO
+--------------------
 
-   Example:
-   java -cp src MD5Search a46da3640231e41e1782925a91e46103 4 2
-   
+DistributedMD5Search.java is the client and coordinator. It divides the search
+work and collects the results.
 
-## B. Run the Performance Benchmark (for 4- and 5-char if the ##A is works)
-#directly run this run benchmark file without using #A run java command 
-1. Open the VS Code terminal.
-2. Navigate to the benchmark folder: by type this command in terminal
-===================
-   cd benchmark
-=====================
+SearchServer.java receives and manages search jobs.
 
-3. If PowerShell blocks script execution, run this command:
-===============================================================
-   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-================================================================ 
+SearchEngine.java checks password candidates. Each server uses it to search
+its assigned part of the work.
 
-4. Run the benchmark script: by type in terminal
-=============================
-   .\run_benchmark.ps1
-==============================
 
-5. Wait for all 36 experiments to finish.
-6. Open the generated CSV files inside the `benchmark` folder:
-   - performance_runs.csv
-   - performance_summary.csv
+BEFORE RUNNING
+--------------
+
+Install a Java JDK on each laptop you will use. Copy the project folder to each
+laptop. You and your friend do not need to start everything at exactly the
+same time: start the server or servers first, then run the client.
+
+Compile on each laptop that will run the program:
+
+1. Open PowerShell in the project folder.
+2. Go into `src` and compile the Java files:
+
+       cd src
+       javac SearchEngine.java DistributedMD5Search.java SearchServer.java
+
+Run the server and client commands below from the `src` folder.
+
+Find a laptop's LAN IP address for configuration C by running `ipconfig` and
+looking for **IPv4 Address**. Replace the example IPs below with your actual
+addresses.
+
+
+WINDOWS FIREWALL
+----------------
+
+Allow the server ports through the firewall on each laptop running a server:
+
+1. Open Start and search for `Windows Defender Firewall with Advanced Security`.
+2. Select **Inbound Rules**, then **New Rule...**
+3. Select **Port**, then **Next**.
+4. Select **TCP**. Enter the ports used by the server in **Specific local
+   ports**, then select **Next**.
+5. Select **Allow the connection**, then **Next**.
+6. Select **Private** and leave **Public** unchecked, then select **Next**.
+7. Name the rule `MD5 search server`, then select **Finish**.
+
+For configuration A or C, allow `1099,2001`. For configuration B, allow
+`1099,2001,1100,2002`. Make sure Windows identifies the shared network as
+Private.
+
+
+CONFIGURATION A: ONE LAPTOP, ONE SERVER
+---------------------------------------
+1. **Laptop 1:** Open two VS Code terminals: 1 terminal for the server and 1 terminal for the
+   client. Start the server first:
+
+    cd src
+    java SearchServer server-1 1099 2001 127.0.0.1
+
+2. Keep the server terminal open. In the second terminal, run the client:
+
+    cd src
+    java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 1 4
+
+    2-char 67ef9f5f1d2cadd61620914ed32a2a19
+
+3. Use only the four client arguments shown. The client uses the default local
+   server address, so do not add `127.0.0.1:1099`.
+
+
+CONFIGURATION B: ONE LAPTOP, TWO SERVERS
+----------------------------------------
+1. **Laptop 1:** Open three VS Code terminals: 2 terminal for each server and 1 for
+   the client. The servers use different port pairs.
+2. Start both servers first and keep their terminals open.
+
+Server 1:
+
+    cd src
+    java SearchServer server-1 1099 2001 127.0.0.1
+
+Server 2:
+
+    cd src
+    java SearchServer server-2 1100 2002 127.0.0.1
+
+3. In the third terminal, run the client:
+
+    cd src
+    java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 2 4
+
+4. Use only the four client arguments shown. The client uses local registry
+   ports 1099 and 1100 by default, so do not add server addresses.
+
+
+CONFIGURATION C: TWO LAPTOPS, ONE SERVER ON EACH
+-------------------------------------------------
+1. **Laptop 1:** Open one VS Code terminal for Server 1. If the client will run
+   on Laptop 1, open a second terminal for the client.
+2. **Laptop 2:** Open one VS Code terminal for Server 2.
+
+3. Each laptop runs one server. Both can use ports 1099 and 2001 because they
+   are separate machines. Use that laptop's LAN IP address in its server
+   command.
+4. Start both servers first. Run the client from either laptop, in a terminal
+   separate from that laptop's server terminal.
+
+On laptop 1:
+
+    cd src
+    java SearchServer server-1 1099 2001 192.168.1.25
+
+On laptop 2:
+
+    cd src
+    java SearchServer server-2 1099 2001 192.168.1.26
+
+5. Keep both server terminals open. From either laptop, run the client in its
+   separate terminal, using both server addresses:
+
+    cd src
+    java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 2 4 192.168.1.25:1099 192.168.1.26:1099
+
+For configuration C, the two `IP:port` addresses are required. Replace the
+example IP addresses with the values found using `ipconfig`.
+
+
+CLIENT ARGUMENTS AND ASSIGNED HASHES
+------------------------------------
+
+The client command takes these required values:
+
+    <hash> <passwordLength> <serverCount> <threadsPerServer>
+
+It can also take one server address per server:
+
+    [server1Host:registryPort [server2Host:registryPort]]
+
+IMPORTANT:
+
+- Configurations A and B: run the client with only the four required
+  arguments. The program uses localhost defaults for the server addresses.
+- Configuration C: add both server addresses after the four required
+  arguments, because the servers are on other laptops.
+
+Configuration A example:
+
+    java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 1 4
+
+Configuration B example:
+
+    java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 2 4
+
+Configuration C example:
+
+    java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 2 4 192.168.1.25:1099 192.168.1.26:1099
+
+Use the assigned hash that matches the password length:
+
+    Length  Hash
+    2       67ef9f5f1d2cadd61620914ed32a2a19
+    3       cd7cca56f9d4a7d61c1430ea0364e43c
+    4       6a3b3c12eb8c8ca1e51cc3e32855e9c0
+    5       9031d22f97fae8eef8a331c11bae5ba4
+    6       cf577eae44eba7576499860c74ee45be (optional)
+
+The password length must be 2 through 6, server count must be 1 or 2, and
+threads per server must be 1 through 10.
+
+
+BENCHMARK
+---------
+
+`benchmark\run_benchmark.ps1` is still for the older standalone program. It
+has not yet been updated for the distributed RMI program.

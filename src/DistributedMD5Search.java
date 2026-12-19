@@ -1,417 +1,517 @@
-import java.nio.charset.StandardCharsets; //provides UTF-8 character encoding when converting passwords into bytes
-import java.security.MessageDigest; // for generating MD5 hashes.
-import java.security.NoSuchAlgorithmException;  //Handles errors when the requested hashing algorithm is unavailable
-import java.util.ArrayList; // Provides array list to store and manage worker threads
-import java.util.List; //List interface for managing collections of worker thread
-import java.util.concurrent.atomic.AtomicReference; //Provides thread-safe access to a shared search result between multiple threads
+import java.io.Serializable;
+import java.rmi.NotBoundException;
+import java.rmi.Remote;
+import java.rmi.RemoteException;
+import java.rmi.registry.LocateRegistry;
+import java.rmi.registry.Registry;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
 
-public class DistributedMD5Search {
-    // Declare Total possible ASCII characters: decimal 32 to 126
-    private static final int CHAR_START = 32;
-    private static final int CHAR_COUNT = 95;
+// This class accepts the command, divides the search, contacts servers, and prints results.
+// RMI request, response, and service types are nested here so the project uses three source files.
+public final class DistributedMD5Search {
+    // The search tries all 95 printable ASCII characters at each password position.
+    private static final int CHAR_COUNT = 95; // printable ASCII 32 through 126
+    private static final int MAX_PASSWORD_LENGTH = 6; // Longest supported password.
+    private static final int MAX_SERVERS = 2; // The client can coordinate at most two servers.
+    private static final int MAX_THREADS_PER_SERVER = 10; // Limit worker threads on each server.
+    private static final int DEFAULT_RMI_PORT = 1099; // First local RMI registry port.
+    private static final long DEFAULT_SEARCH_TIMEOUT_MILLIS = 30L * 60L * 1000L; // Search deadline.
+    private static final long POLL_INTERVAL_MILLIS = 200L; // Delay between server status checks.
+    private static final long RMI_RESPONSE_TIMEOUT_MILLIS = 10_000L; // Maximum wait for an RMI call.
 
-    public static void main(String[] args) throws InterruptedException {
+    private DistributedMD5Search() { } // Prevent creating an instance of this command-line class.
 
-        // step 1: validate the command line inputs
-        // to Accept MD5 hash, thread count and password length.
-        Config config;
+    public static void main(String[] args) {
+        // Bound individual RMI calls; the overall search also has its own deadline.
+        System.setProperty("sun.rmi.transport.connectionTimeout",
+                Long.toString(RMI_RESPONSE_TIMEOUT_MILLIS));
+        System.setProperty("sun.rmi.transport.tcp.responseTimeout",
+                Long.toString(RMI_RESPONSE_TIMEOUT_MILLIS));
 
+        // Reject bad input before contacting any server.
+        final Config config; // Holds validated command values and server addresses.
         try {
-            config = validateInput(args);
+            config = parseArguments(args);
         } catch (IllegalArgumentException e) {
-            System.out.println("Error: " + e.getMessage());
-            System.out.println(
-                "Usage: java MD5Search <hash> <threads> <passwordLength>"
-            );
+            System.err.println("Input error: " + e.getMessage());
+            printUsage();
+            System.exit(2);
             return;
         }
 
-        // step 2: calculate the total number of password combinations
-        // Search all 95 printable ASCII characters (32–126) for that password length
-        long totalCombinations = calculateTotalCombinations(
-            config.passwordLength
-        );
+        // The coordinator manages the remote work and prints one combined result.
+        SearchCoordinator coordinator = new SearchCoordinator(config);
+        SearchOutcome outcome = coordinator.run(); // Run the distributed search and collect results.
+        printOutcome(outcome); // Display the combined status and timing information.
 
-        //print output for hash information
-        System.out.println();
-        System.out.println("Target MD5: " + config.targetHash);
-        System.out.println("Number of threads: " + config.threadCount);
-        System.out.println("Password length: " + config.passwordLength);
-        System.out.println("Total combinations: " + totalCombinations);
-        System.out.println();
-
-        // Shared result used by all worker threads.
-        // null means the password has not been found yet.
-        AtomicReference<SearchResult> sharedResult =
-            new AtomicReference<>(null);
-
-        // step 3: Start measuring execution time 
-        long startTime = System.nanoTime();
-
-        // step 4: Create the worker threads
-        // Support multithreaded searching.
-        List<Thread> workers = createThreads(
-            config,
-            totalCombinations,
-            sharedResult
-        );
-
-        // step 5: Start all worker threads
-        //Execute the search concurrently.
-        for (Thread worker : workers) {
-            worker.start();
+        // Failed/incomplete trials must be distinguishable to scripts and users.
+        if (outcome.status == SearchStatus.INCOMPLETE) {
+            System.exit(1); // Give scripts a nonzero exit code when the search was incomplete.
         }
-
-        // step 6: Wait until all worker threads have terminated
-        // Ensure all threads have terminated before reporting results.
-        for (Thread worker : workers) {
-            worker.join();
-        }
-
-        // step 7: Calculate execution time after all workers finish
-        // Measure the time taken by the search.
-        long endTime = System.nanoTime();
-
-        double executionTime =
-            (endTime - startTime) / 1_000_000_000.0;
-
-        // step 8: Display the search result which is the final output of the program
-        // Report the search results.
-        SearchResult result = sharedResult.get();
-        System.out.println("\n========== SEARCH RESULT ==========");
-            if (result != null) {
-                System.out.println("Password found: " + result.password);
-                System.out.println("Found by thread ID: " + result.threadId);
-            } else {
-                System.out.println("Password not found.");
-            }
-        
-        //java.util.Locale.ROOT prevents your computer's 
-        // regional settings from changing how decimal numbers are displayed
-        System.out.printf(
-            java.util.Locale.ROOT,  
-            "Execution time: %.9f seconds%n",
-            executionTime);
-
-        System.out.println("===================================");
     }
 
-    /* FOR Input error handling and validation
-     * Validate command-line arguments for make sure user input is correct
-     */
-    private static Config validateInput(String[] args) {
-
-        // Check that exactly three arguments are provided
-        if (args.length != 3) {
-            throw new IllegalArgumentException(
-                "Exactly three arguments are required."
-            );
+    // Check command values and build an address for every requested server.
+    private static Config parseArguments(String[] args) {
+        if (args == null || args.length < 4 || args.length > 6) {
+            throw new IllegalArgumentException("Expected hash, length, server count, "
+                    + "threads per server, and optionally one address per server.");
         }
 
-        String targetHash = args[0];
-
-        // Check that the MD5 hash contains exactly 32 hexadecimal characters
-        if (!targetHash.matches("(?i)[0-9a-f]{32}")) {
-            throw new IllegalArgumentException(
-                "Invalid MD5 hash. It must contain 32 hexadecimal characters."
-            );
+        // Normalize the hash so comparisons work regardless of letter case.
+        String hash = args[0].toLowerCase(Locale.ROOT);
+        if (!hash.matches("[0-9a-f]{32}")) {
+            throw new IllegalArgumentException("Hash must be exactly 32 hexadecimal characters.");
         }
 
-        int threadCount;
-        int passwordLength;
+        int length = parseInteger(args[1], "password length"); // Read the requested password size.
+        int serverCount = parseInteger(args[2], "server count"); // Read how many servers to use.
+        int threadCount = parseInteger(args[3], "threads per server"); // Read workers on each server.
+        if (length < 2 || length > MAX_PASSWORD_LENGTH) {
+            throw new IllegalArgumentException("Password length must be between 2 and 6.");
+        }
+        if (serverCount < 1 || serverCount > MAX_SERVERS) {
+            throw new IllegalArgumentException("Server count must be 1 or 2.");
+        }
+        if (threadCount < 1 || threadCount > MAX_THREADS_PER_SERVER) {
+            throw new IllegalArgumentException("Threads per server must be between 1 and 10.");
+        }
 
+        int providedAddresses = args.length - 4; // Count optional server address arguments.
+        if (providedAddresses != 0 && providedAddresses != serverCount) {
+            throw new IllegalArgumentException("Provide either no server addresses or "
+                    + "exactly one address per server.");
+        }
+
+        // If addresses were omitted, use localhost and the default registry ports.
+        List<ServerEndpoint> endpoints = new ArrayList<>();
+        for (int i = 0; i < serverCount; i++) {
+            // Distinct default ports allow two server JVMs on one machine.
+            endpoints.add(providedAddresses == 0
+                    ? new ServerEndpoint("localhost", DEFAULT_RMI_PORT + i)
+                    : parseEndpoint(args[4 + i]));
+        }
+        return new Config(hash, length, serverCount, threadCount, endpoints); // Save the validated settings.
+    }
+
+    private static int parseInteger(String input, String name) {
         try {
-            threadCount = Integer.parseInt(args[1]);
-            passwordLength = Integer.parseInt(args[2]);
+            return Integer.parseInt(input); // Convert the text argument to a number.
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(
-                "Thread count and password length must be integers."
-            );
-        }
-
-        // Allowed thread count: 1 to 10
-        if (threadCount < 1 || threadCount > 10) {
-            throw new IllegalArgumentException(
-                "Thread count must be between 1 and 10."
-            );
-        }
-
-        // Supported password length: 2 to 6
-        if (passwordLength < 2 || passwordLength > 6) {
-            throw new IllegalArgumentException(
-                "Password length must be between 2 and 6."
-            );
-        }
-
-        return new Config(targetHash.toLowerCase(),
-            threadCount,
-            passwordLength);
-    }
-
-    // Generate MD5 hash of a password candidate function
-    
-    public static String getMd5(String input) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            return getMd5(md, input);
-
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("MD5 algorithm not available.", e);
+            throw new IllegalArgumentException(name + " must be an integer.");
         }
     }
 
-    // Reuse an existing MessageDigest to calculate the MD5 hash.
-    private static String getMd5(MessageDigest md, String input) {
-
-        byte[] messageDigest =
-            md.digest(input.getBytes(StandardCharsets.UTF_8));
-
-        return java.util.HexFormat.of().formatHex(messageDigest);
+    // Read a server host and optional registry port from one command argument.
+    private static ServerEndpoint parseEndpoint(String input) {
+        if (input == null || input.trim().isEmpty()) {
+            throw new IllegalArgumentException("Server address cannot be empty.");
+        }
+        String[] parts = input.trim().split(":", -1); // Separate the host name and optional port.
+        if (parts.length > 2 || parts[0].isEmpty()) {
+            throw new IllegalArgumentException("Invalid server address: " + input);
+        }
+        int port = parts.length == 1 ? DEFAULT_RMI_PORT // Use the default if no port was typed.
+                : parseInteger(parts[1], "RMI registry port");
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("RMI port must be between 1 and 65535.");
+        }
+        return new ServerEndpoint(parts[0], port); // Store the parsed address for the coordinator.
     }
 
-    // Calculate total search-space combinations function
-    private static long calculateTotalCombinations(int passwordLength) {
+    private static void printUsage() {
+        System.err.println("Usage: java DistributedMD5Search <hash> <length: 2-6> "
+                + "<servers: 1-2> <threadsPerServer: 1-10> "
+                + "[server1Host[:port] [server2Host[:port]]]");
+    }
 
-        long total = 1;
+    // Print the final search status, found password, server details, and timing.
+    private static void printOutcome(SearchOutcome outcome) {
+        System.out.println("\n========== DISTRIBUTED SEARCH RESULT ==========");
+        System.out.println("Status: " + outcome.status); // FOUND, EXHAUSTED, or INCOMPLETE.
+        if (outcome.password != null) { // A password is present only when a server found a match.
+            System.out.println("Password found: " + outcome.password);
+            System.out.println("Found on server: " + outcome.foundServerId);
+            System.out.println("Found by thread ID: " + outcome.foundThreadId);
+            System.out.println("Worker number: " + outcome.foundWorkerId);
+        }
+        if (outcome.detail != null && !outcome.detail.isEmpty()) {
+            System.out.println("Details: " + outcome.detail);
+        }
+        // Show each server's status and local work, followed by total client time.
+        for (ServerResult result : outcome.serverResults) { // Print each server's final report.
+            System.out.printf(Locale.ROOT,
+                    "%s: %s, threadId=%d, worker=%d, candidates=%d, processing=%.9f seconds%n",
+                    result.serverId, result.status, result.threadId, result.workerId,
+                    result.candidatesChecked,
+                    result.processingNanos / 1_000_000_000.0);
+        }
+        System.out.printf(Locale.ROOT, "End-to-end time: %.9f seconds%n",
+                outcome.endToEndNanos / 1_000_000_000.0);
+        System.out.println("===============================================");
+    }
 
-        for (int i = 0; i < passwordLength; i++) {
-            total *= CHAR_COUNT;
+    // ================= RMI INTERFACE AND SHARED DATA =================
+    // These shared types define what the coordinator sends and receives over RMI.
+
+    // These methods are the operations the coordinator can call remotely.
+    public interface SearchService extends Remote {
+        String BINDING_NAME = "DistributedMD5SearchService"; // Name used to find the service in RMI.
+
+        String startSearch(SearchRequest request) throws RemoteException; // Submit work to a server.
+        ServerResult getSearchResult(String jobId) throws RemoteException; // Ask for the latest status.
+        ServerResult cancelSearch(String jobId) throws RemoteException; // Stop work and return its result.
+    }
+
+    // This object carries one server's assigned range and search settings.
+    public static final class SearchRequest implements Serializable {
+        private static final long serialVersionUID = 1L; // Version marker used when sending this object.
+        public final String jobId; // Identifies this search across all servers.
+        public final String targetHash; // MD5 value each worker must try to match.
+        public final int passwordLength; // Number of characters in each candidate.
+        // A server searches this index range: startInclusive <= index < endExclusive.
+        public final long startInclusive;
+        public final long endExclusive; // First index not included in this server's range.
+        public final int workerThreads; // Number of local workers requested on this server.
+        public final String serverId; // Ensures the job reaches the intended server.
+
+        public SearchRequest(String jobId, String targetHash, int passwordLength,
+                             long startInclusive, long endExclusive,
+                             int workerThreads, String serverId) {
+            this.jobId = jobId;
+            this.targetHash = targetHash;
+            this.passwordLength = passwordLength;
+            this.startInclusive = startInclusive;
+            this.endExclusive = endExclusive;
+            this.workerThreads = workerThreads;
+            this.serverId = serverId;
+        }
+    }
+
+    // Keep complete results and incomplete results clearly distinct.
+    public enum SearchStatus {
+        RUNNING, FOUND, EXHAUSTED, CANCELLED, FAILED, TIMED_OUT, INCOMPLETE
+    }
+
+    // This object carries a server's current or final search report.
+    public static final class ServerResult implements Serializable {
+        private static final long serialVersionUID = 1L; // Version marker for RMI data transfer.
+        public final String jobId; // Links this report to the submitted search.
+        public final String serverId; // Identifies which server produced this report.
+        public final SearchStatus status; // Says whether work is running, found, cancelled, or failed.
+        public final String password; // Holds the matching candidate when status is FOUND.
+        public final int workerId; // Number of the local worker that found the match.
+        public final long threadId; // Java thread ID of the worker that found the match.
+        // Counters and elapsed time are measured locally by this server.
+        public final long candidatesChecked;
+        public final long processingNanos;
+        public final String errorMessage;
+
+        public ServerResult(String jobId, String serverId, SearchStatus status,
+                            String password, int workerId, long threadId,
+                            long candidatesChecked,
+                            long processingNanos, String errorMessage) {
+            this.jobId = jobId;
+            this.serverId = serverId;
+            this.status = status;
+            this.password = password;
+            this.workerId = workerId;
+            this.threadId = threadId;
+            this.candidatesChecked = candidatesChecked;
+            this.processingNanos = processingNanos;
+            this.errorMessage = errorMessage;
+        }
+    }
+
+    // ================= CLIENT/COORDINATOR IMPLEMENTATION =================
+    // The coordinator assigns ranges, checks server progress, and handles termination.
+    private static final class SearchCoordinator {
+        private final Config config;
+
+        SearchCoordinator(Config config) {
+            this.config = config;
         }
 
-        return total;
-    }
+        SearchOutcome run() {
+            // Start timing before setup so end-to-end time includes coordination overhead.
+            long startedAt = System.nanoTime(); // Save the coordinator start time.
+            String jobId = UUID.randomUUID().toString(); // Give this search a unique ID.
+            List<SearchRange> ranges = partitionSearchSpace(
+                    calculateTotalCombinations(config.passwordLength),
+                    config.serverCount); // Split all possible candidates across the servers.
+            List<RemoteTask> tasks = new ArrayList<>(); // Keep track of servers that accepted the job.
+            List<ServerResult> results = new ArrayList<>(); // Collect final reports from servers.
+            boolean incomplete = false; // Track any failure or timeout during the search.
+            String detail = null; // Hold an explanation if the search cannot finish normally.
 
-    // Dynamically create worker threads function
-    private static List<Thread> createThreads(
-            Config config,
-            long totalCombinations,
-            AtomicReference<SearchResult> sharedResult) {
+            System.out.println("Target MD5: " + config.targetHash);
+            System.out.println("Password length: " + config.passwordLength);
+            System.out.println("Servers: " + config.serverCount);
+            System.out.println("Threads per server: " + config.threadsPerServer);
+            System.out.println("Total combinations: "
+                    + calculateTotalCombinations(config.passwordLength));
 
-        List<Thread> workers = new ArrayList<>();
-
-        //  partitionSearchSpace() must return one range per thread.
-        List<SearchRange> ranges = partitionSearchSpace(
-            totalCombinations,
-            config.threadCount
-        );
-
-        // Create the requested number of worker threads
-        for (int i = 0; i < config.threadCount; i++) {
-
-            SearchRange range = ranges.get(i);
-            
-             // Display the search range assigned to each worker
-            System.out.printf(
-                "Worker-%d assigned indexes [%d, %d)%n",
-                i + 1,
-                range.startInclusive,
-                range.endExclusive
-            );
-            
-            // Add a blank line after the last worker's range
-            if (i == config.threadCount - 1) {
-                System.out.println();
+            // Connect and submit each server's statically assigned range.
+            // Each task gets the same job ID so results and cancellations match this search.
+            for (int i = 0; i < config.serverCount; i++) {
+                String serverId = "server-" + (i + 1); // Assign a readable ID to this server.
+                ServerEndpoint endpoint = config.endpoints.get(i); // Get its host and registry port.
+                SearchRange range = ranges.get(i); // Get the portion of the search it will check.
+                System.out.printf(Locale.ROOT,
+                        "%s at %s:%d assigned indexes [%d, %d)%n",
+                        serverId, endpoint.host, endpoint.port,
+                        range.startInclusive, range.endExclusive);
+                try {
+                    Registry registry = LocateRegistry.getRegistry(endpoint.host, endpoint.port); // Connect to its RMI registry.
+                    SearchService service = (SearchService) registry.lookup(
+                            SearchService.BINDING_NAME); // Find the search service registered there.
+                    SearchRequest request = new SearchRequest(jobId, config.targetHash,
+                            config.passwordLength, range.startInclusive,
+                            range.endExclusive, config.threadsPerServer, serverId); // Package this server's task.
+                    service.startSearch(request); // Tell the server to begin searching.
+                    tasks.add(new RemoteTask(serverId, service)); // Save its remote connection for polling.
+                } catch (RemoteException | NotBoundException | ClassCastException e) {
+                    incomplete = true;
+                    detail = "One or more servers could not be reached or did not "
+                            + "provide the expected RMI service.";
+                    results.add(failedResult(jobId, serverId,
+                            SearchStatus.FAILED, e.getMessage()));
+                }
             }
 
-            Worker task = new Worker(
-                range,
-                config.targetHash,
-                config.passwordLength,
-                sharedResult
-            );
+            if (tasks.isEmpty()) {
+                return new SearchOutcome(SearchStatus.INCOMPLETE, null, null, -1, -1L,
+                        results, System.nanoTime() - startedAt, detail);
+            }
 
-            Thread thread = new Thread(task, "Worker-" + (i + 1));
+            long timeoutMillis = Long.getLong("md5search.timeoutMillis",
+                    DEFAULT_SEARCH_TIMEOUT_MILLIS); // Allow an override; otherwise use the default limit.
+            long deadline = System.nanoTime() + timeoutMillis * 1_000_000L; // Convert timeout to a deadline.
+            boolean matchFound = false; // Stop other work if any server finds the password.
 
-            workers.add(thread);
+            // Poll all reachable servers until they finish, a match is found,
+            // or the bounded overall search deadline is reached.
+            while (hasRunningTask(tasks)) {
+                if (System.nanoTime() >= deadline) { // Stop waiting when the search deadline passes.
+                    incomplete = true;
+                    detail = "Search timed out after " + timeoutMillis + " ms.";
+                    for (RemoteTask task : tasks) {
+                        if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                            task.result = cancelTask(task, jobId, SearchStatus.TIMED_OUT);
+                        }
+                    }
+                    break;
+                }
+
+                // Read the latest status from every server that is still running.
+                for (RemoteTask task : tasks) {
+                    if (task.result != null && task.result.status != SearchStatus.RUNNING) {
+                        continue;
+                    }
+                    try {
+                        ServerResult current = task.service.getSearchResult(jobId); // Ask this server for progress.
+                        task.result = current; // Keep its newest report locally.
+                        if (current.status == SearchStatus.FOUND) { // A match ends the distributed search.
+                            matchFound = true;
+                        } else if (current.status == SearchStatus.FAILED
+                                || current.status == SearchStatus.TIMED_OUT) {
+                            incomplete = true;
+                        }
+                    } catch (RemoteException e) {
+                        task.result = failedResult(jobId, task.serverId,
+                                SearchStatus.FAILED, e.getMessage());
+                        incomplete = true;
+                        detail = "A server connection was lost while the search was active.";
+                    }
+                }
+
+                if (matchFound) { // Ask any still-running servers to stop their workers.
+                    // Notify every other participating server and collect its
+                    // final counters after its local workers stop.
+                    for (RemoteTask task : tasks) {
+                        if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                            task.result = cancelTask(task, jobId, SearchStatus.CANCELLED);
+                            if (task.result.status == SearchStatus.RUNNING
+                                    || task.result.status == SearchStatus.FAILED) {
+                                detail = "A match was found, but cancellation was not "
+                                        + "acknowledged by every server.";
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                if (hasRunningTask(tasks)) { // Wait briefly before asking for status again.
+                    try {
+                        Thread.sleep(POLL_INTERVAL_MILLIS); // Avoid continuously polling the servers.
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        incomplete = true;
+                        detail = "Coordinator was interrupted while waiting for servers.";
+                        for (RemoteTask task : tasks) {
+                            if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                                task.result = cancelTask(task, jobId, SearchStatus.CANCELLED);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
+            for (RemoteTask task : tasks) { // Make sure every accepted task has a final report.
+                if (task.result == null) {
+                    task.result = failedResult(jobId, task.serverId,
+                            SearchStatus.INCOMPLETE, "No final server result was received.");
+                    incomplete = true;
+                }
+                results.add(task.result);
+            }
+
+            // Keep the matching server's details for the final client output.
+            ServerResult found = null; // Store the report that contains the matching password, if any.
+            for (ServerResult result : results) {
+                if (result.status == SearchStatus.FOUND) {
+                    found = result;
+                    break;
+                }
+            }
+
+            SearchStatus finalStatus = found != null ? SearchStatus.FOUND // A match was found.
+                    : incomplete ? SearchStatus.INCOMPLETE : SearchStatus.EXHAUSTED;
+            return new SearchOutcome(finalStatus,
+                    found == null ? null : found.password,
+                    found == null ? null : found.serverId,
+                    found == null ? -1 : found.workerId,
+                    found == null ? -1L : found.threadId,
+                    results, System.nanoTime() - startedAt, detail);
         }
 
-        return workers;
+        private ServerResult cancelTask(RemoteTask task, String jobId,
+                                        SearchStatus fallbackStatus) {
+            // Ask the server to stop its local workers and return its final counters.
+            try {
+                ServerResult result = task.service.cancelSearch(jobId); // Request a stop and final counters.
+                if (result != null && result.status != SearchStatus.RUNNING) {
+                    return result;
+                }
+                return result == null ? failedResult(jobId, task.serverId,
+                        fallbackStatus, "Cancellation acknowledgement was empty.") : result;
+            } catch (RemoteException e) {
+                return failedResult(jobId, task.serverId,
+                        SearchStatus.FAILED,
+                        "Cancellation call failed: " + e.getMessage());
+            }
+        }
+
+        private boolean hasRunningTask(List<RemoteTask> tasks) {
+            for (RemoteTask task : tasks) {
+                if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
-    // divide the search space into non-overlapping ranges for each thread
-    // each range uses a start-inclusive and end-exclusive index
-    private static List<SearchRange> partitionSearchSpace(
-            long totalCombinations,
-            int threadCount) {
-
-        // store the search range assigned to each thread
+    // Divide every candidate index into contiguous server ranges without overlap.
+    private static List<SearchRange> partitionSearchSpace(long total, int parts) {
         List<SearchRange> ranges = new ArrayList<>();
-
-        for (int i = 0; i < threadCount; i++) {
-
-            // calculate the starting and ending index for each thread
-            long start = totalCombinations * i / threadCount;
-            long end = totalCombinations * (i + 1) / threadCount;
-
-             // add the calculated range to the list
-            ranges.add(new SearchRange(start, end));
+        for (int i = 0; i < parts; i++) { // Create one consecutive range for each server.
+            // Integer division also handles uneven totals without gaps or overlap.
+            long start = total * i / parts; // First candidate index assigned to this server.
+            long end = total * (i + 1L) / parts; // End index is excluded from this server's range.
+            ranges.add(new SearchRange(start, end)); // Save the range for task submission.
         }
-
         return ranges;
     }
 
-    // convert a numeric index into a password using base-95 conversion
-    private static String passwordFromIndex(
-            long index,
-            int passwordLength) {
-
-        // create a character array to store the password
-        char[] password = new char[passwordLength];
-
-        // generate characters from right to left
-        for (int i = passwordLength - 1; i >= 0; i--) {
-
-            // get the remainder to determine the next character
-            int remainder = (int) (index % CHAR_COUNT);
-
-            // convert the remainder into its corresponding ASCII character
-            password[i] = (char) (CHAR_START + remainder);
-
-            // move to the next position in the base-95 conversion
-            index = index / CHAR_COUNT;
-        }
-
-        return new String(password);
+    private static long calculateTotalCombinations(int length) {
+        // There are 95 choices for each character position.
+        long total = 1;
+        for (int i = 0; i < length; i++) total *= CHAR_COUNT; // Multiply once for each password character.
+        return total; // Return the full number of indexes to search.
     }
 
-    private static class Worker implements Runnable {
+    private static ServerResult failedResult(String jobId, String serverId,
+                                             SearchStatus status, String message) {
+        // A server that did not return a result has no measured candidate count or time.
+        return new ServerResult(jobId, serverId, status, null, -1, -1L,
+                0, 0, message);
+    }
 
-        private final SearchRange range;
-        private final String targetHash;
-        private final int passwordLength;
+    private static final class Config {
+        final String targetHash; // MD5 value the workers will search for.
+        final int passwordLength; // Required character count for candidates.
+        final int serverCount; // Number of servers selected by the user.
+        final int threadsPerServer; // Worker count requested on each server.
+        final List<ServerEndpoint> endpoints; // Host and registry port for each server.
 
-        // Shared result allows all threads to know when a password
-        // has already been found.
-        private final AtomicReference<SearchResult> sharedResult;
-
-        public Worker(
-                SearchRange range,
-                String targetHash,
-                int passwordLength,
-                AtomicReference<SearchResult> sharedResult) {
-
-            this.range = range;
-            this.targetHash = targetHash;
-            this.passwordLength = passwordLength;
-            this.sharedResult = sharedResult;
-        }
-
-        @Override
-        public void run() {
-            // Create one MD5 digest instance for this worker.
-            final MessageDigest md;
-
-            try {
-                md = MessageDigest.getInstance("MD5");
-            } catch (NoSuchAlgorithmException e) {
-                throw new RuntimeException("MD5 algorithm not available.", e);
-            }
-
-            // Display when this worker starts searching.
-            System.out.println(
-                Thread.currentThread().getName() + " started searching."
-            );
-
-            // Search through the worker's assigned range.
-            for (long index = range.startInclusive;
-                index < range.endExclusive;
-                index++) {
-
-                // Check whether another worker has found the password.
-                if (sharedResult.get() != null) {
-                    System.out.println(
-                        Thread.currentThread().getName()
-                        + " detected that the password was found. Stopping search."
-                    );
-                    return;
-                }
-
-                // Generate a password candidate.
-                String candidate = passwordFromIndex(
-                    index,
-                    passwordLength
-                );
-
-                // Calculate MD5 using the reusable digest instance.
-                String candidateHash = getMd5(md, candidate);
-
-                // Compare with the target MD5 hash.
-                if (candidateHash.equals(targetHash)) {
-
-                    // Store the recovered password and thread ID.
-                    SearchResult foundResult = new SearchResult(
-                        candidate,
-                        Thread.currentThread().threadId()
-                    );
-
-                    // Publish the result to other workers.
-                    if (sharedResult.compareAndSet(null, foundResult)) {
-                        System.out.println(
-                            Thread.currentThread().getName()
-                        + " found the password: " + candidate
-                        );
-                    }   
-
-                    // Stop this worker.
-                    return;
-                }
-            }
+        Config(String hash, int length, int servers, int threads,
+               List<ServerEndpoint> endpoints) {
+            this.targetHash = hash; // Save the validated target hash.
+            this.passwordLength = length; // Save the candidate length.
+            this.serverCount = servers; // Save how many servers to contact.
+            this.threadsPerServer = threads; // Save worker count for each server.
+            this.endpoints = Collections.unmodifiableList(new ArrayList<>(endpoints)); // Keep addresses read-only.
         }
     }
 
-    // Supporting Class, search range assigned to each thread
-    private static class SearchRange {
+    private static final class ServerEndpoint {
+        final String host; // Machine name or IP address for the server.
+        final int port; // RMI registry port on that machine.
 
-        // starting index of the search range (included)
-        private final long startInclusive;
-
-        // ending index of the search range (excluded)
-        private final long endExclusive;
-
-        // initialize the starting and ending index of the range
-        public SearchRange(long startInclusive, long endExclusive) {
-            this.startInclusive = startInclusive;
-            this.endExclusive = endExclusive;
+        ServerEndpoint(String host, int port) {
+            this.host = host; // Save the server machine address.
+            this.port = port; // Save the registry port.
         }
     }
 
-    // Supporting Class, store the recovered password and the ID of the thread that found it
-    private static class SearchResult {
+    private static final class SearchRange {
+        final long startInclusive; // First candidate index included in this range.
+        final long endExclusive; // First candidate index outside this range.
 
-        // store the password that matches the target MD5 hash
-        private final String password;
-
-        // store the ID of the thread that found the password
-        private final long threadId;
-
-        // initialize the recovered password and thread ID
-        public SearchResult(String password, long threadId) {
-            this.password = password;
-            this.threadId = threadId;
+        SearchRange(long start, long end) {
+            this.startInclusive = start; // Save the range's first index.
+            this.endExclusive = end; // Save the range's ending boundary.
         }
     }
 
-    // Supporting Class, store the validated command-line input values
-    private static class Config {
+    private static final class RemoteTask {
+        final String serverId; // Name used in progress and error reports.
+        final SearchService service; // RMI connection used to contact this server.
+        ServerResult result; // Most recent report received from this server.
 
-        // store the target MD5 hash entered by the user
-        private final String targetHash;
+        RemoteTask(String serverId, SearchService service) {
+            this.serverId = serverId; // Remember which server this task represents.
+            this.service = service; // Keep its remote service connection for polling/canceling.
+        }
+    }
 
-        // store the number of worker threads to be used
-        private final int threadCount;
+    private static final class SearchOutcome {
+        final SearchStatus status; // Final status combined from all participating servers.
+        final String password; // Matching password, or null if none was found.
+        final String foundServerId; // Server that found the password.
+        final int foundWorkerId; // Worker number that found it.
+        final long foundThreadId; // Java thread ID that found it.
+        final List<ServerResult> serverResults; // Final report from each server.
+        final long endToEndNanos; // Total time measured by the coordinator.
+        final String detail; // Optional explanation for an incomplete result.
 
-        // store the length of the password to be searched
-        private final int passwordLength;
-
-        // initialize the validated input values
-        public Config(
-            String targetHash,
-            int threadCount,
-            int passwordLength) {
-
-            this.targetHash = targetHash;
-            this.threadCount = threadCount;
-            this.passwordLength = passwordLength;
+        SearchOutcome(SearchStatus status, String password, String foundServerId,
+                      int foundWorkerId, long foundThreadId,
+                      List<ServerResult> results,
+                      long elapsedNanos, String detail) {
+            this.status = status; // Save the combined final state.
+            this.password = password; // Save the matching candidate if there is one.
+            this.foundServerId = foundServerId; // Save the server that found it.
+            this.foundWorkerId = foundWorkerId; // Save the winning local worker number.
+            this.foundThreadId = foundThreadId; // Save the winning Java thread ID.
+            this.serverResults = results; // Keep all server counters and statuses for output.
+            this.endToEndNanos = elapsedNanos; // Save total coordinator elapsed time.
+            this.detail = detail; // Save any failure or timeout explanation.
         }
     }
 }
