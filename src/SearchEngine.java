@@ -14,6 +14,8 @@ public final class SearchEngine {
     // Candidate passwords use printable ASCII characters from space through '~'.
     public static final int CHAR_START = 32;
     public static final int CHAR_COUNT = 95; // Number of printable ASCII characters to try.
+    private static final boolean SHOW_WORKER_RANGES =
+            Boolean.getBoolean("md5search.showWorkerRanges"); // Enable range output for demonstrations.
 
     private SearchEngine() { } // Use the static search methods instead of creating an object.
 
@@ -75,6 +77,10 @@ public final class SearchEngine {
                     + (endExclusive - startInclusive) * i / threadCount;
             final long workerEnd = startInclusive // Calculate this worker's exclusive end index.
                     + (endExclusive - startInclusive) * (i + 1) / threadCount;
+            if (SHOW_WORKER_RANGES) { // Print ranges only when the server was started in demo mode.
+                System.out.println(serverId + " worker-" + workerId
+                        + " assigned indexes [" + workerStart + ", " + workerEnd + ")");
+            }
             Thread worker = new Thread(() -> { // Create a thread that checks this worker's range.
                 try {
                     runRange(workerStart, workerEnd, targetHash.toLowerCase(), // Check candidates in this range.
