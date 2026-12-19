@@ -174,8 +174,7 @@ threads per server must be 1 through 10.
 
 
 TIMEOUTS AND FAILURE HANDLING
-----------------------------
-
+-----------------------------------------------------------------------------------------------
 The client allows up to 10 seconds for an individual RMI call. A search has a
 30-minute overall deadline. When the deadline is reached, the client asks the
 servers to stop and reports `INCOMPLETE` if it did not receive a match or finish
@@ -191,8 +190,27 @@ Start both servers before running this command. The shortened deadline is for
 demonstrating timeout handling; do not use it for performance measurements.
 
 
-BENCHMARK
----------
+OPTIONAL WORKER RANGE OUTPUT
+--------------------------------------------------------------------------------------
+To display the index range assigned to each worker, start each server with
+`-Dmd5search.showWorkerRanges=true`. Add this option to the server command,
+not the client command, because the workers run inside the server process.
+The range lines will appear in each server's terminal. For configuration B:
 
+Server 1:
+
+    java "-Dmd5search.showWorkerRanges=true" SearchServer server-1 1099 2001 127.0.0.1
+
+Server 2:
+
+    java "-Dmd5search.showWorkerRanges=true" SearchServer server-2 1100 2002 127.0.0.1
+
+Keep the client command unchanged. The range format is `[start, end)`, where
+`start` is included and `end` is excluded. Use this option for demonstrations;
+leave it off during performance measurements because printing adds overhead.
+
+
+BENCHMARK
+------------------------------------------------------------------------------
 `benchmark\run_benchmark.ps1` is still for the older standalone program. It
 has not yet been updated for the distributed RMI program.
