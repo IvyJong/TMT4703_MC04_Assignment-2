@@ -143,11 +143,22 @@ public final class DistributedMD5Search {
         }
         // Show each server's status and local work, followed by total client time.
         for (ServerResult result : outcome.serverResults) { // Print each server's final report.
+            boolean hasFinalMeasurements = result.status == SearchStatus.FOUND
+                    || result.status == SearchStatus.EXHAUSTED
+                    || result.status == SearchStatus.CANCELLED;
+            String measurements;
+            if (hasFinalMeasurements) {
+                measurements = String.format(Locale.ROOT,
+                        "candidates=%d, processing=%.9f seconds",
+                        result.candidatesChecked,
+                        result.processingNanos / 1_000_000_000.0);
+            } else {
+                measurements = "candidates=N/A, processing=N/A";
+            }
             System.out.printf(Locale.ROOT,
-                    "%s: %s, threadId=%d, worker=%d, candidates=%d, processing=%.9f seconds%n",
+                    "%s: %s, threadId=%d, worker=%d, %s%n",
                     result.serverId, result.status, result.threadId, result.workerId,
-                    result.candidatesChecked,
-                    result.processingNanos / 1_000_000_000.0);
+                    measurements);
             if (result.errorMessage != null && !result.errorMessage.isEmpty()) {
                 System.out.println(result.serverId + " details: " + result.errorMessage);
             }
