@@ -125,7 +125,7 @@ public final class SearchEngine {
         if (index < 0 || index >= total) { // Reject indexes outside the candidate space.
             throw new IllegalArgumentException("Index is outside the password space.");
         }
-        // Convert the numeric index to base 95, mapping each digit to a printable character.
+        // This uses the same right-to-left base-95 conversion as Assignment 1.
         char[] password = new char[passwordLength];
         for (int i = passwordLength - 1; i >= 0; i--) {
             password[i] = (char) (CHAR_START + index % CHAR_COUNT); // Map a base-95 digit to a character.

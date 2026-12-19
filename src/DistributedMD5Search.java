@@ -148,6 +148,9 @@ public final class DistributedMD5Search {
                     result.serverId, result.status, result.threadId, result.workerId,
                     result.candidatesChecked,
                     result.processingNanos / 1_000_000_000.0);
+            if (result.errorMessage != null && !result.errorMessage.isEmpty()) {
+                System.out.println(result.serverId + " details: " + result.errorMessage);
+            }
         }
         System.out.printf(Locale.ROOT, "End-to-end time: %.9f seconds%n",
                 outcome.endToEndNanos / 1_000_000_000.0);
@@ -287,6 +290,20 @@ public final class DistributedMD5Search {
                         results, System.nanoTime() - startedAt, detail);
             }
 
+            // A server failed to start, so stop any jobs accepted by the other servers.
+            if (incomplete) {
+                for (RemoteTask task : tasks) {
+                    if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                        task.result = cancelTask(task, jobId);
+                        if (task.result.status == SearchStatus.RUNNING
+                                || task.result.status == SearchStatus.FAILED) {
+                            detail = "A server could not start, and cancellation was not "
+                                    + "acknowledged by " + task.serverId + ".";
+                        }
+                    }
+                }
+            }
+
             long timeoutMillis = Long.getLong("md5search.timeoutMillis",
                     DEFAULT_SEARCH_TIMEOUT_MILLIS); // Allow an override; otherwise use the default limit.
             long deadline = System.nanoTime() + timeoutMillis * 1_000_000L; // Convert timeout to a deadline.
@@ -294,17 +311,19 @@ public final class DistributedMD5Search {
 
             // Poll all reachable servers until they finish, a match is found,
             // or the bounded overall search deadline is reached.
-            while (hasRunningTask(tasks)) {
+            while (!incomplete && hasRunningTask(tasks)) {
                 if (System.nanoTime() >= deadline) { // Stop waiting when the search deadline passes.
                     incomplete = true;
                     detail = "Search timed out after " + timeoutMillis + " ms.";
                     for (RemoteTask task : tasks) {
                         if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                            task.result = cancelTask(task, jobId, SearchStatus.TIMED_OUT);
+                            task.result = cancelTask(task, jobId);
                         }
                     }
                     break;
                 }
+
+                boolean serverFailureDetected = false; // Track failures found during this polling pass.
 
                 // Read the latest status from every server that is still running.
                 for (RemoteTask task : tasks) {
@@ -319,11 +338,13 @@ public final class DistributedMD5Search {
                         } else if (current.status == SearchStatus.FAILED
                                 || current.status == SearchStatus.TIMED_OUT) {
                             incomplete = true;
+                            serverFailureDetected = true;
                         }
                     } catch (RemoteException e) {
                         task.result = failedResult(jobId, task.serverId,
                                 SearchStatus.FAILED, e.getMessage());
                         incomplete = true;
+                        serverFailureDetected = true;
                         detail = "A server connection was lost while the search was active.";
                     }
                 }
@@ -333,11 +354,26 @@ public final class DistributedMD5Search {
                     // final counters after its local workers stop.
                     for (RemoteTask task : tasks) {
                         if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                            task.result = cancelTask(task, jobId, SearchStatus.CANCELLED);
+                            task.result = cancelTask(task, jobId);
                             if (task.result.status == SearchStatus.RUNNING
                                     || task.result.status == SearchStatus.FAILED) {
                                 detail = "A match was found, but cancellation was not "
-                                        + "acknowledged by every server.";
+                                        + "acknowledged by " + task.serverId + ".";
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                if (serverFailureDetected) {
+                    // Stop the remaining workers because the complete search can no longer finish.
+                    for (RemoteTask task : tasks) {
+                        if (task.result == null || task.result.status == SearchStatus.RUNNING) {
+                            task.result = cancelTask(task, jobId);
+                            if (task.result.status == SearchStatus.RUNNING
+                                    || task.result.status == SearchStatus.FAILED) {
+                                detail = "A server failed, and cancellation was not "
+                                        + "acknowledged by " + task.serverId + ".";
                             }
                         }
                     }
@@ -353,7 +389,7 @@ public final class DistributedMD5Search {
                         detail = "Coordinator was interrupted while waiting for servers.";
                         for (RemoteTask task : tasks) {
                             if (task.result == null || task.result.status == SearchStatus.RUNNING) {
-                                task.result = cancelTask(task, jobId, SearchStatus.CANCELLED);
+                                task.result = cancelTask(task, jobId);
                             }
                         }
                         break;
@@ -389,8 +425,7 @@ public final class DistributedMD5Search {
                     results, System.nanoTime() - startedAt, detail);
         }
 
-        private ServerResult cancelTask(RemoteTask task, String jobId,
-                                        SearchStatus fallbackStatus) {
+        private ServerResult cancelTask(RemoteTask task, String jobId) {
             // Ask the server to stop its local workers and return its final counters.
             try {
                 ServerResult result = task.service.cancelSearch(jobId); // Request a stop and final counters.
@@ -398,7 +433,7 @@ public final class DistributedMD5Search {
                     return result;
                 }
                 return result == null ? failedResult(jobId, task.serverId,
-                        fallbackStatus, "Cancellation acknowledgement was empty.") : result;
+                        SearchStatus.FAILED, "Cancellation acknowledgement was empty.") : result;
             } catch (RemoteException e) {
                 return failedResult(jobId, task.serverId,
                         SearchStatus.FAILED,
