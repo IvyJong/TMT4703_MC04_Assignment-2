@@ -173,6 +173,24 @@ The password length must be 2 through 6, server count must be 1 or 2, and
 threads per server must be 1 through 10.
 
 
+TIMEOUTS AND FAILURE HANDLING
+----------------------------
+
+The client allows up to 10 seconds for an individual RMI call. A search has a
+30-minute overall deadline. When the deadline is reached, the client asks the
+servers to stop and reports `INCOMPLETE` if it did not receive a match or finish
+the full search. Each server waits up to 15 seconds for its local workers to
+stop after a cancellation request.
+
+For a short timeout demonstration, set the overall deadline in milliseconds.
+This example uses a 5-second limit:
+
+    java "-Dmd5search.timeoutMillis=5000" DistributedMD5Search 9031d22f97fae8eef8a331c11bae5ba4 5 2 10
+
+Start both servers before running this command. The shortened deadline is for
+demonstrating timeout handling; do not use it for performance measurements.
+
+
 BENCHMARK
 ---------
 
