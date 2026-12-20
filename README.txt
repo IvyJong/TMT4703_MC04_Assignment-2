@@ -217,7 +217,8 @@ leave it off during performance measurements because printing adds overhead.
 
 
 -----------------------------------------------------------------------------------------------------------------
-** Once compiled the java program, can run the benchmark command without arguments**
+** 
+IMPORTANT : Once compiled the java program, must start the server 1st before can run the benchmark command**
 ** But benchmark is not runnning the A,B and C configuration all in once with one commnand, different with Asg1
 ** It must run benchmark separately for different types of configuration
 
