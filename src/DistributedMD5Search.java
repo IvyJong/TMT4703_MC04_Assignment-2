@@ -163,8 +163,18 @@ public final class DistributedMD5Search {
                 System.out.println(result.serverId + " details: " + result.errorMessage);
             }
         }
-        System.out.printf(Locale.ROOT, "End-to-end time: %.9f seconds%n",
-                outcome.endToEndNanos / 1_000_000_000.0);
+        if (outcome.endToEndNanos < 0) {
+            System.out.println("End-to-end time: N/A (no search request was submitted)");
+        } else {
+            System.out.printf(Locale.ROOT, "End-to-end time: %.9f seconds%n",
+                    outcome.endToEndNanos / 1_000_000_000.0);
+        }
+        if (outcome.resultLatencyNanos < 0) {
+            System.out.println("Result latency: N/A (no match was found)");
+        } else {
+            System.out.printf(Locale.ROOT, "Result latency: %.9f seconds%n",
+                    outcome.resultLatencyNanos / 1_000_000_000.0);
+        }
         if (outcome.cancellationAckNanos < 0) {
             System.out.println("Cancellation acknowledgement time: N/A (no cancellation was required)");
         } else {
@@ -260,12 +270,11 @@ public final class DistributedMD5Search {
         }
 
         SearchOutcome run() {
-            // Start timing before setup so end-to-end time includes coordination overhead.
-            long startedAt = System.nanoTime(); // Save the coordinator start time.
             String jobId = UUID.randomUUID().toString(); // Give this search a unique ID.
             List<SearchRange> ranges = partitionSearchSpace(
                     calculateTotalCombinations(config.passwordLength),
                     config.serverCount); // Split all possible candidates across the servers.
+            List<PreparedTask> preparedTasks = new ArrayList<>(); // Servers resolved via RMI lookup.
             List<RemoteTask> tasks = new ArrayList<>(); // Keep track of servers that accepted the job.
             List<ServerResult> results = new ArrayList<>(); // Collect final reports from servers.
             boolean incomplete = false; // Track any failure or timeout during the search.
@@ -279,8 +288,7 @@ public final class DistributedMD5Search {
             System.out.println("Total combinations: "
                     + calculateTotalCombinations(config.passwordLength));
 
-            // Connect and submit each server's statically assigned range.
-            // Each task gets the same job ID so results and cancellations match this search.
+            // Phase 1: Partition display and RMI lookup (excluded from request-submission E2E timer per B.7).
             for (int i = 0; i < config.serverCount; i++) {
                 String serverId = "server-" + (i + 1); // Assign a readable ID to this server.
                 ServerEndpoint endpoint = config.endpoints.get(i); // Get its host and registry port.
@@ -296,8 +304,7 @@ public final class DistributedMD5Search {
                     SearchRequest request = new SearchRequest(jobId, config.targetHash,
                             config.passwordLength, range.startInclusive,
                             range.endExclusive, config.threadsPerServer, serverId); // Package this server's task.
-                    service.startSearch(request); // Tell the server to begin searching.
-                    tasks.add(new RemoteTask(serverId, service)); // Save its remote connection for polling.
+                    preparedTasks.add(new PreparedTask(serverId, service, request));
                 } catch (RemoteException | NotBoundException | ClassCastException e) {
                     incomplete = true;
                     detail = "One or more servers could not be reached or did not "
@@ -307,14 +314,33 @@ public final class DistributedMD5Search {
                 }
             }
 
+            if (preparedTasks.isEmpty()) {
+                return new SearchOutcome(SearchStatus.INCOMPLETE, null, null, -1, -1L,
+                        results, -1L, detail, -1L, false, -1L);
+            }
+
+            // Phase 2: Start E2E and result-latency timing right before the first search submission (B.7/B.8).
+            long startedAt = System.nanoTime();
+            for (PreparedTask prepared : preparedTasks) {
+                try {
+                    prepared.service.startSearch(prepared.request); // Tell the server to begin searching.
+                    tasks.add(new RemoteTask(prepared.serverId, prepared.service)); // Save for polling.
+                } catch (RemoteException e) {
+                    incomplete = true;
+                    detail = "One or more servers could not accept the search request.";
+                    results.add(failedResult(jobId, prepared.serverId,
+                            SearchStatus.FAILED, e.getMessage()));
+                }
+            }
+
             if (tasks.isEmpty()) {
                 return new SearchOutcome(SearchStatus.INCOMPLETE, null, null, -1, -1L,
-                        results, System.nanoTime() - startedAt, detail, -1L, false);
+                        results, System.nanoTime() - startedAt, detail, -1L, false, -1L);
             }
 
             // A server failed to start, so stop any jobs accepted by the other servers.
             if (incomplete) {
-                terminationInfo = cancelRunningTasks(tasks, jobId);
+                terminationInfo = cancelRunningTasks(tasks, jobId, -1L);
                 if (!terminationInfo.acknowledged) {
                     detail = "A server could not start, and cancellation was not acknowledged by "
                             + terminationInfo.unacknowledgedServerId + ".";
@@ -325,6 +351,8 @@ public final class DistributedMD5Search {
                     DEFAULT_SEARCH_TIMEOUT_MILLIS); // Allow an override; otherwise use the default limit.
             long deadline = System.nanoTime() + timeoutMillis * 1_000_000L; // Convert timeout to a deadline.
             boolean matchFound = false; // Stop other work if any server finds the password.
+            long matchDetectedAt = -1L; // Timestamp when coordinator first observed FOUND.
+            long resultLatencyNanos = -1L; // Time from first submission until match was detected.
 
             // Poll all reachable servers until they finish, a match is found,
             // or the bounded overall search deadline is reached.
@@ -332,7 +360,7 @@ public final class DistributedMD5Search {
                 if (System.nanoTime() >= deadline) { // Stop waiting when the search deadline passes.
                     incomplete = true;
                     detail = "Search timed out after " + timeoutMillis + " ms.";
-                    terminationInfo = cancelRunningTasks(tasks, jobId);
+                    terminationInfo = cancelRunningTasks(tasks, jobId, -1L);
                     if (!terminationInfo.acknowledged) {
                         detail += " Cancellation was not acknowledged by "
                                 + terminationInfo.unacknowledgedServerId + ".";
@@ -354,6 +382,10 @@ public final class DistributedMD5Search {
                         task.terminationAcknowledged = current.status != SearchStatus.RUNNING;
                         if (current.status == SearchStatus.FOUND) { // A match ends the distributed search.
                             matchFound = true;
+                            if (matchDetectedAt < 0) {
+                                matchDetectedAt = System.nanoTime();
+                                resultLatencyNanos = matchDetectedAt - startedAt;
+                            }
                         } else if (current.status == SearchStatus.FAILED
                                 || current.status == SearchStatus.TIMED_OUT) {
                             incomplete = true;
@@ -373,7 +405,7 @@ public final class DistributedMD5Search {
                 if (matchFound) { // Ask any still-running servers to stop their workers.
                     // Notify every other participating server and collect its
                     // final counters after its local workers stop.
-                    terminationInfo = cancelRunningTasks(tasks, jobId);
+                    terminationInfo = cancelRunningTasks(tasks, jobId, matchDetectedAt);
                     if (!terminationInfo.acknowledged) {
                         detail = "A match was found, but cancellation was not acknowledged by "
                                 + terminationInfo.unacknowledgedServerId + ".";
@@ -383,7 +415,7 @@ public final class DistributedMD5Search {
 
                 if (serverFailureDetected) {
                     // Stop the remaining workers because the complete search can no longer finish.
-                    terminationInfo = cancelRunningTasks(tasks, jobId);
+                    terminationInfo = cancelRunningTasks(tasks, jobId, -1L);
                     if (!terminationInfo.acknowledged) {
                         detail = "A server failed, and cancellation was not acknowledged by "
                                 + terminationInfo.unacknowledgedServerId + ".";
@@ -398,7 +430,7 @@ public final class DistributedMD5Search {
                         Thread.currentThread().interrupt();
                         incomplete = true;
                         detail = "Coordinator was interrupted while waiting for servers.";
-                        terminationInfo = cancelRunningTasks(tasks, jobId);
+                        terminationInfo = cancelRunningTasks(tasks, jobId, -1L);
                         if (!terminationInfo.acknowledged) {
                             detail += " Cancellation was not acknowledged by "
                                     + terminationInfo.unacknowledgedServerId + ".";
@@ -435,11 +467,15 @@ public final class DistributedMD5Search {
                     found == null ? -1L : found.threadId,
                     results, System.nanoTime() - startedAt, detail,
                     terminationInfo == null ? -1L : terminationInfo.acknowledgementNanos,
-                    terminationInfo != null && terminationInfo.acknowledged);
+                    terminationInfo != null && terminationInfo.acknowledged,
+                    found == null ? -1L : resultLatencyNanos);
         }
 
-        private TerminationInfo cancelRunningTasks(List<RemoteTask> tasks, String jobId) {
-            long startedAt = System.nanoTime(); // Start timing before requesting any cancellations.
+        private TerminationInfo cancelRunningTasks(List<RemoteTask> tasks, String jobId,
+                                                   long startedAtOverride) {
+            long startedAt = startedAtOverride >= 0
+                    ? startedAtOverride
+                    : System.nanoTime(); // Start timing at match detection or cleanup start.
             for (RemoteTask task : tasks) {
                 task.expectedAcknowledgement = task.reachable; // Count servers reachable when cleanup begins.
             }
@@ -554,6 +590,18 @@ public final class DistributedMD5Search {
         }
     }
 
+    private static final class PreparedTask {
+        final String serverId;
+        final SearchService service;
+        final SearchRequest request;
+
+        PreparedTask(String serverId, SearchService service, SearchRequest request) {
+            this.serverId = serverId;
+            this.service = service;
+            this.request = request;
+        }
+    }
+
     private static final class RemoteTask {
         final String serverId; // Name used in progress and error reports.
         final SearchService service; // RMI connection used to contact this server.
@@ -577,14 +625,16 @@ public final class DistributedMD5Search {
         final List<ServerResult> serverResults; // Final report from each server.
         final long endToEndNanos; // Total time measured by the coordinator.
         final String detail; // Optional explanation for an incomplete result.
-        final long cancellationAckNanos; // Time from termination requests until final responses arrive.
+        final long cancellationAckNanos; // Time from match detection/cleanup start until final responses arrive.
         final boolean cancellationAcknowledged; // Whether every participating server returned a final status.
+        final long resultLatencyNanos; // Time from first submission until coordinator observed FOUND.
 
         SearchOutcome(SearchStatus status, String password, String foundServerId,
                       int foundWorkerId, long foundThreadId,
                       List<ServerResult> results,
                       long elapsedNanos, String detail,
-                      long cancellationAckNanos, boolean cancellationAcknowledged) {
+                      long cancellationAckNanos, boolean cancellationAcknowledged,
+                      long resultLatencyNanos) {
             this.status = status; // Save the combined final state.
             this.password = password; // Save the matching candidate if there is one.
             this.foundServerId = foundServerId; // Save the server that found it.
@@ -595,6 +645,7 @@ public final class DistributedMD5Search {
             this.detail = detail; // Save any failure or timeout explanation.
             this.cancellationAckNanos = cancellationAckNanos; // Save the termination acknowledgement duration.
             this.cancellationAcknowledged = cancellationAcknowledged; // Save whether all servers responded.
+            this.resultLatencyNanos = resultLatencyNanos; // Save time to first match detection.
         }
     }
 

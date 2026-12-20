@@ -16,9 +16,9 @@ its assigned part of the work.
 BEFORE RUNNING
 --------------
 
-Install a Java JDK on each laptop you will use. Copy the project folder to each
-laptop. You and your friend do not need to start everything at exactly the
-same time: start the server or servers first, then run the client.
+Install JDK 19 or newer on each laptop you will use. Copy the project folder to
+each laptop. You and your teammate do not need to start everything at exactly
+the same time: start the server or servers first, then run the client.
 
 Compile on each laptop that will run the program:
 
@@ -56,8 +56,8 @@ Private.
 
 CONFIGURATION A: ONE LAPTOP, ONE SERVER
 ---------------------------------------
-1. **Laptop 1:** Open two VS Code terminals: 1 terminal for the server and 1 terminal for the
-   client. Start the server first:
+1. **Laptop 1:** Open two VS Code terminals: 1 terminal for the server and 1
+   terminal for the client. Start the server first:
 
     cd src
     java SearchServer server-1 1099 2001 127.0.0.1
@@ -67,16 +67,14 @@ CONFIGURATION A: ONE LAPTOP, ONE SERVER
     cd src
     java DistributedMD5Search 6a3b3c12eb8c8ca1e51cc3e32855e9c0 4 1 4
 
-    2-char 67ef9f5f1d2cadd61620914ed32a2a19
-
 3. Use only the four client arguments shown. The client uses the default local
    server address, so do not add `127.0.0.1:1099`.
 
 
 CONFIGURATION B: ONE LAPTOP, TWO SERVERS
 ----------------------------------------
-1. **Laptop 1:** Open three VS Code terminals: 2 terminal for each server and 1 for
-   the client. The servers use different port pairs.
+1. **Laptop 1:** Open three VS Code terminals: 2 terminals (one for each
+   server) and 1 for the client. The servers use different port pairs.
 2. Start both servers first and keep their terminals open.
 
 Server 1:
@@ -103,7 +101,6 @@ CONFIGURATION C: TWO LAPTOPS, ONE SERVER ON EACH
 1. **Laptop 1:** Open one VS Code terminal for Server 1. If the client will run
    on Laptop 1, open a second terminal for the client.
 2. **Laptop 2:** Open one VS Code terminal for Server 2.
-
 3. Each laptop runs one server. Both can use ports 1099 and 2001 because they
    are separate machines. Use that laptop's LAN IP address in its server
    command.
@@ -176,19 +173,20 @@ threads per server must be 1 through 10.
 TIMEOUTS AND FAILURE HANDLING
 -----------------------------------------------------------------------------------------------
 1. The client allows up to 10 seconds for an individual RMI call. A search has a
-30-minute overall deadline. When the deadline is reached, the client asks the
-servers to stop and reports `INCOMPLETE` if it did not receive a match or finish
-the full search. Each server waits up to 15 seconds for its local workers to
-stop after a cancellation request.
+   30-minute overall deadline. When the deadline is reached, the client asks the
+   servers to stop and reports `INCOMPLETE` if it did not receive a match or
+   finish the full search. Each server waits up to 15 seconds for its local
+   workers to stop after a cancellation request.
 
-2. The client also prints `Cancellation acknowledgement time` when it requests
-servers to stop. This is measured by the coordinator from the start of the
-cancellation requests until it has checked the participating servers' final
-responses. The output states whether all reachable servers acknowledged. It
-shows `N/A` when no cancellation was needed.
+2. The client also prints `Result latency` (from first `startSearch` RMI call
+   until polling detects a match) and `Cancellation acknowledgement time` when
+   it requests servers to stop. Cancellation time is measured by the coordinator
+   from match detection or cancellation start until final server responses are
+   checked, stating whether all reachable servers acknowledged (or `N/A` when no
+   cancellation was needed).
 
 For a short timeout demonstration, set the overall deadline in milliseconds.
-This example uses a 5-second limit and run in client terminal:
+This example uses a 5-second limit and runs in the client terminal:
 
     java "-Dmd5search.timeoutMillis=5000" DistributedMD5Search 9031d22f97fae8eef8a331c11bae5ba4 5 2 10
 
@@ -218,5 +216,51 @@ leave it off during performance measurements because printing adds overhead.
 
 BENCHMARK
 ------------------------------------------------------------------------------
-`benchmark\run_benchmark.ps1` is still for the older standalone program. It
-has not yet been updated for the distributed RMI program.
+`benchmark\run_benchmark.ps1` runs the distributed RMI performance experiments
+for Assignment 2 (Configurations A, B and C).
+
+Prerequisites:
+1. JDK 19 or newer (`java` and `javac` available in PATH; `SearchEngine.java`
+   uses `Thread.threadId()`).
+2. Windows PowerShell 5.1 or PowerShell 7+.
+3. Start the required `SearchServer` JVM process(es) BEFORE running the script,
+   and keep them running throughout warm-up and measured runs. Keep
+   `-Dmd5search.showWorkerRanges=true` OFF during official benchmarks.
+4. For speedup, thread efficiency and architecture overhead calculations, place
+   the Assignment 1 raw CSV at `benchmark\a1_performance_runs.csv` (or pass
+   `-BaselineCsv <path>`). Do not overwrite A1 raw data with A2 output files.
+
+Run from the project root directory:
+
+Quick functional smoke test (2-char hash, saved to `benchmark\quicktest_output\`):
+    powershell -ExecutionPolicy Bypass -File .\benchmark\run_benchmark.ps1 -Config B -QuickTest
+
+Configuration A (1 laptop, 1 server; add `-SameHardwareAsA1` only if hardware matches A1):
+    powershell -ExecutionPolicy Bypass -File .\benchmark\run_benchmark.ps1 -Config A -SameHardwareAsA1
+
+Configuration B (1 laptop, 2 servers):
+    powershell -ExecutionPolicy Bypass -File .\benchmark\run_benchmark.ps1 -Config B
+
+Configuration C (2 networked physical machines, run from client laptop with actual LAN IPs):
+    powershell -ExecutionPolicy Bypass -File .\benchmark\run_benchmark.ps1 -Config C -Server1 192.168.1.25:1099 -Server2 192.168.1.26:1099
+
+Optional timeout demo (saved under `benchmark\timeout_demo_output\`):
+    powershell -ExecutionPolicy Bypass -File .\benchmark\run_benchmark.ps1 -Config B -TimeoutMillis 5000 -WarmupRuns 0 -Repetitions 1 -ThreadCounts 10
+
+Merge session CSVs (e.g. after copying Config C results from another laptop):
+    powershell -ExecutionPolicy Bypass -File .\benchmark\run_benchmark.ps1 -MergeOnly
+
+Default settings run compulsory 4- and 5-character cases (Config A: 1,2,4,6,8,10
+threads/server; Config B/C: 1,2,3,4,5,6,8,10 threads/server), 3 repetitions each,
+with 1 warm-up run per password length excluded from statistics. Official raw
+results, per-server data, failure records, logs and summary metrics (including
+end-to-end time, result latency, cancellation acknowledgement time and partition
+coverage validation) are written under `benchmark\`:
+- Master files: `performance_runs.csv`, `performance_server_results.csv`,
+  `performance_failures.csv`, `performance_summary.csv`, and
+  `assignment1_baseline_summary.csv`.
+- Per-session archives and logs: `benchmark\results\`.
+
+Notes:
+- Do NOT open active CSV files in Excel while the benchmark is running; Excel
+  locks the file and causes `Export-Csv` to fail.
