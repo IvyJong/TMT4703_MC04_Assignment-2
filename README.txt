@@ -1,8 +1,9 @@
 Distributed Multithreaded MD5 Search
 ====================================
 
-1. WHAT THE PROGRAMS DO
---------------------
+--------------------------
+WHAT THE PROGRAMS DO
+--------------------------
 - DistributedMD5Search.java is the client and coordinator. It divides the search
   work and collects the results.
 
@@ -11,8 +12,8 @@ Distributed Multithreaded MD5 Search
 - SearchEngine.java checks password candidates. Each server uses it to search
   its assigned part of the work.
 
-
-2. BEFORE RUNNING
+------------------------------------
+BEFORE RUNNING
 ------------------------------------
 Copy the project folder to
 each laptop. You and your teammate do not need to start everything at exactly
@@ -32,8 +33,8 @@ Find a laptop's LAN IP address for configuration C by running `ipconfig` and
 looking for **IPv4 Address**. Replace the example IPs below with your actual
 addresses.
 
-
-3. WINDOWS FIREWALL
+-----------------------------------
+WINDOWS FIREWALL
 -----------------------------------
 Allow the server ports through the firewall on each laptop running a server:
 
@@ -51,6 +52,9 @@ For configuration A or C, allow `1099,2001`. For configuration B, allow
 Private.
 
 
+
+**The commnad below is for manually test the result**
+----------------------------------------
 CONFIGURATION A: ONE LAPTOP, ONE SERVER
 ---------------------------------------
 1. **Laptop 1:** Open two VS Code terminals: 1 terminal for the server and 1
@@ -123,7 +127,7 @@ On laptop 2:
 For configuration C, the two `IP:port` addresses are required. Replace the
 example IP addresses with the values found using `ipconfig`.
 
-
+-----------------------------------------
 CLIENT ARGUMENTS AND ASSIGNED HASHES
 -----------------------------------------
 
@@ -166,7 +170,7 @@ Use the assigned hash that matches the password length:
 The password length must be 2 through 6, server count must be 1 or 2, and
 threads per server must be 1 through 10.
 
-
+-----------------------------------------------------------------------------------------------
 TIMEOUTS AND FAILURE HANDLING
 -----------------------------------------------------------------------------------------------
 1. The client allows up to 10 seconds for an individual RMI call. A search has a
@@ -190,7 +194,7 @@ This example uses a 5-second limit and runs in the client terminal:
 Start both servers before running this command. The shortened deadline is for
 demonstrating timeout handling; do not use it for performance measurements.
 
-
+--------------------------------------------------------------------------------------
 OPTIONAL WORKER RANGE OUTPUT
 --------------------------------------------------------------------------------------
 To display the index range assigned to each worker, start each server with
@@ -211,8 +215,14 @@ Keep the client command unchanged. The range format is `[start, end)`, where
 leave it off during performance measurements because printing adds overhead.
 
 
+
+-----------------------------------------------------------------------------------------------------------------
+** Once compiled the java program, can run the benchmark command without arguments**
+** But benchmark is not runnning the A,B and C configuration all in once with one commnand, different with Asg1
+** It must run benchmark separately for different types of configuration
+
 BENCHMARK
-------------------------------------------------------------------------------
+----------------------------------------------------------------------------------------------------------------
 `benchmark\run_benchmark.ps1` runs the distributed RMI performance experiments
 for Assignment 2 (Configurations A, B and C).
 
