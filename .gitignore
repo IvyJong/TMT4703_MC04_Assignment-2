@@ -1,3 +1,4 @@
 /benchmark/performance_summary.csv
 /benchmark/performance_runs.csv
+/benchmark/results/logs/*.txt
 *.class
