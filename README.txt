@@ -1,22 +1,20 @@
 Distributed Multithreaded MD5 Search
 ====================================
 
-WHAT THE PROGRAMS DO
+1. WHAT THE PROGRAMS DO
 --------------------
+- DistributedMD5Search.java is the client and coordinator. It divides the search
+  work and collects the results.
 
-DistributedMD5Search.java is the client and coordinator. It divides the search
-work and collects the results.
+- SearchServer.java receives and manages search jobs.
 
-SearchServer.java receives and manages search jobs.
-
-SearchEngine.java checks password candidates. Each server uses it to search
-its assigned part of the work.
+- SearchEngine.java checks password candidates. Each server uses it to search
+  its assigned part of the work.
 
 
-BEFORE RUNNING
---------------
-
-Install JDK 19 or newer on each laptop you will use. Copy the project folder to
+2. BEFORE RUNNING
+------------------------------------
+Copy the project folder to
 each laptop. You and your teammate do not need to start everything at exactly
 the same time: start the server or servers first, then run the client.
 
@@ -35,9 +33,8 @@ looking for **IPv4 Address**. Replace the example IPs below with your actual
 addresses.
 
 
-WINDOWS FIREWALL
-----------------
-
+3. WINDOWS FIREWALL
+-----------------------------------
 Allow the server ports through the firewall on each laptop running a server:
 
 1. Open Start and search for `Windows Defender Firewall with Advanced Security`.
@@ -128,7 +125,7 @@ example IP addresses with the values found using `ipconfig`.
 
 
 CLIENT ARGUMENTS AND ASSIGNED HASHES
-------------------------------------
+-----------------------------------------
 
 The client command takes these required values:
 
