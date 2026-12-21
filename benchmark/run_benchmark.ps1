@@ -28,7 +28,7 @@ param(
     [string]$Server2 = '',
 
     # Optional path to Assignment 1 raw CSV (for T1 and Ta(N) means).
-    # If omitted, checks benchmark\a1_performance_runs.csv (distinct from A2 output names).
+    # If omitted, checks benchmark\results\A1\a1_performance_runs.csv.
     [string]$BaselineCsv = '',
 
     # Explicitly confirm that Config A ran on hardware equivalent to Assignment 1.
@@ -1201,21 +1201,21 @@ function Build-SummaryRows {
 }
 
 # ------------------------------------------------------------
-# Update-MasterReports: reads ALL session CSVs in results\ (from every earlier run and
+# Update-MasterReports: reads ALL session CSVs in results\A2\Config_*\sessions\
 # every machine), merges them and rewrites the master files:
 #   performance_runs.csv, performance_server_results.csv,
 #   performance_failures.csv, performance_summary.csv, assignment1_baseline_summary.csv
 # ------------------------------------------------------------
 function Update-MasterReports {
     param(
-        [string]$BaseOutDir,
-        [string]$ResDir,
+        [string]$CombinedDir,
+        [string]$A2Dir,
         [hashtable]$BaselineMap
     )
 
     # Collect every per-run session file.
     $allRunRows = New-Object System.Collections.Generic.List[object]
-    $runFiles = @(Get-ChildItem -LiteralPath $ResDir -Filter 'performance_runs_*.csv' -File | Sort-Object Name)
+    $runFiles = @(Get-ChildItem -LiteralPath $A2Dir -Filter 'performance_runs_*.csv' -File -Recurse | Where-Object { $_.Directory.Name -eq 'sessions' } | Sort-Object FullName)
     foreach ($f in $runFiles) {
         $imported = @(Import-Csv -LiteralPath $f.FullName)
         foreach ($r in $imported) { $allRunRows.Add($r) }
@@ -1223,18 +1223,18 @@ function Update-MasterReports {
 
     # Collect every per-server session file.
     $allSrvRows = New-Object System.Collections.Generic.List[object]
-    $srvFiles = @(Get-ChildItem -LiteralPath $ResDir -Filter 'performance_server_results_*.csv' -File | Sort-Object Name)
+    $srvFiles = @(Get-ChildItem -LiteralPath $A2Dir -Filter 'performance_server_results_*.csv' -File -Recurse | Where-Object { $_.Directory.Name -eq 'sessions' } | Sort-Object FullName)
     foreach ($f in $srvFiles) {
         $imported = @(Import-Csv -LiteralPath $f.FullName)
         foreach ($r in $imported) { $allSrvRows.Add($r) }
     }
 
     # Master output file paths.
-    $masterRunsFile = Join-Path $BaseOutDir 'performance_runs.csv'
-    $masterSrvFile = Join-Path $BaseOutDir 'performance_server_results.csv'
-    $masterFailedFile = Join-Path $BaseOutDir 'performance_failures.csv'
-    $masterSummaryFile = Join-Path $BaseOutDir 'performance_summary.csv'
-    $masterBaselineFile = Join-Path $BaseOutDir 'assignment1_baseline_summary.csv'
+    $masterRunsFile = Join-Path $CombinedDir 'performance_runs.csv'
+    $masterSrvFile = Join-Path $CombinedDir 'performance_server_results.csv'
+    $masterFailedFile = Join-Path $CombinedDir 'performance_failures.csv'
+    $masterSummaryFile = Join-Path $CombinedDir 'performance_summary.csv'
+    $masterBaselineFile = Join-Path $CombinedDir 'assignment1_baseline_summary.csv'
 
     # Raw master files (all runs, including WARMUP, clearly labelled by RunType).
     $runArray = $allRunRows.ToArray()
@@ -1304,13 +1304,22 @@ if (-not [string]::IsNullOrWhiteSpace($OutputDir)) {
     $BaseOutDir = $ScriptRoot
 }
 $ResultsDir = Join-Path $BaseOutDir 'results'
-$LogsDir = Join-Path $ResultsDir 'logs'
+$A1Dir = Join-Path (Join-Path $ScriptRoot 'results') 'A1'
+$A2Dir = Join-Path $ResultsDir 'A2'
+$CombinedDir = Join-Path $ResultsDir 'Combined'
+$ConfigDir = Join-Path $A2Dir "Config_$Config"
+$SessionDir = Join-Path $ConfigDir 'sessions'
+$SummaryDir = Join-Path $ConfigDir 'summaries'
+$LogsDir = Join-Path $ConfigDir 'logs'
 if (-not (Test-Path -LiteralPath $ResultsDir)) {
     New-Item -ItemType Directory -Path $ResultsDir -Force | Out-Null
 }
+foreach ($dir in @($A1Dir, $CombinedDir, (Join-Path $A2Dir 'Config_A/sessions'), (Join-Path $A2Dir 'Config_A/summaries'), (Join-Path $A2Dir 'Config_A/logs'), (Join-Path $A2Dir 'Config_B/sessions'), (Join-Path $A2Dir 'Config_B/summaries'), (Join-Path $A2Dir 'Config_B/logs'), (Join-Path $A2Dir 'Config_C/sessions'), (Join-Path $A2Dir 'Config_C/summaries'), (Join-Path $A2Dir 'Config_C/logs'))) {
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+}
 
 # ---- Locate and load the Assignment 1 baseline ----
-# Resolve Assignment 1 baseline CSV (default: a1_performance_runs.csv)
+# Resolve Assignment 1 baseline CSV (default: results\A1\a1_performance_runs.csv)
 $ResolvedBaseline = ''
 if (-not [string]::IsNullOrWhiteSpace($BaselineCsv)) {
     if (-not (Test-Path -LiteralPath $BaselineCsv)) {
@@ -1318,7 +1327,7 @@ if (-not [string]::IsNullOrWhiteSpace($BaselineCsv)) {
     }
     $ResolvedBaseline = (Resolve-Path -LiteralPath $BaselineCsv).Path
 } else {
-    $autoBaseline = Join-Path $ScriptRoot 'a1_performance_runs.csv'
+    $autoBaseline = Join-Path $A1Dir 'a1_performance_runs.csv'
     if (Test-Path -LiteralPath $autoBaseline) {
         $ResolvedBaseline = (Resolve-Path -LiteralPath $autoBaseline).Path
     }
@@ -1328,7 +1337,7 @@ $BaselineMap = Load-A1Baseline -Path $ResolvedBaseline
 # ---- -MergeOnly mode: rebuild master CSVs and exit (no Java is run) ----
 # Merge-only mode: combine all session CSVs in results\ (useful across physical machines)
 if ($MergeOnly) {
-    $merged = Update-MasterReports -BaseOutDir $BaseOutDir -ResDir $ResultsDir -BaselineMap $BaselineMap
+    $merged = Update-MasterReports -CombinedDir $CombinedDir -A2Dir $A2Dir -BaselineMap $BaselineMap
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor Cyan
     Write-Host ' MERGED MASTER BENCHMARK REPORTS' -ForegroundColor Cyan
@@ -1474,10 +1483,10 @@ if ($ForceCompile) {
 # ---- Per-session output files ----
 # Each script run gets a unique SessionId (timestamp), so earlier results are never overwritten.
 $SessionId = (Get-Date).ToString('yyyyMMdd_HHmmss_fff')
-$SessionRunsFile = Join-Path $ResultsDir "performance_runs_${Config}_${SessionId}.csv"
-$SessionSrvFile = Join-Path $ResultsDir "performance_server_results_${Config}_${SessionId}.csv"
-$SessionFailFile = Join-Path $ResultsDir "performance_failures_${Config}_${SessionId}.csv"
-$SessionSumFile = Join-Path $ResultsDir "performance_summary_${Config}_${SessionId}.csv"
+$SessionRunsFile = Join-Path $SessionDir "performance_runs_${Config}_${SessionId}.csv"
+$SessionSrvFile = Join-Path $SessionDir "performance_server_results_${Config}_${SessionId}.csv"
+$SessionFailFile = Join-Path $SummaryDir "performance_failures_${Config}_${SessionId}.csv"
+$SessionSumFile = Join-Path $SummaryDir "performance_summary_${Config}_${SessionId}.csv"
 
 # In-memory lists that collect this session's rows.
 $SessionRunRows = New-Object System.Collections.Generic.List[object]
@@ -1511,7 +1520,7 @@ try {
             Write-Warning 'Config A started without -SameHardwareAsA1. Observed architecture overhead will be set to N/A until same hardware is confirmed.'
         }
     } else {
-        Write-Host 'A1 baseline CSV   : Not found (speedup/efficiency/overhead will be N/A until benchmark\a1_performance_runs.csv or -BaselineCsv is provided)' -ForegroundColor Yellow
+        Write-Host 'A1 baseline CSV   : Not found (speedup/efficiency/overhead will be N/A until benchmark\results\A1\a1_performance_runs.csv or -BaselineCsv is provided)' -ForegroundColor Yellow
     }
     if ($TimeoutMillis -gt 0) {
         Write-Warning "Using overridden timeout ($TimeoutMillis ms). Do NOT use for official performance measurements."
@@ -1693,7 +1702,7 @@ try {
         Export-CsvWithHeader -Rows $sessSum -Columns $SummaryCsvColumns -Path $SessionSumFile
 
         # Merge this session with all earlier sessions into the master CSVs.
-        $merged = Update-MasterReports -BaseOutDir $BaseOutDir -ResDir $ResultsDir -BaselineMap $BaselineMap
+        $merged = Update-MasterReports -CombinedDir $CombinedDir -A2Dir $A2Dir -BaselineMap $BaselineMap
         Write-Host ''
         Write-Host '============================================================' -ForegroundColor Cyan
         Write-Host ' BENCHMARK REPORT UPDATED' -ForegroundColor Cyan

@@ -235,7 +235,7 @@ Prerequisites:
    and keep them running throughout warm-up and measured runs. Keep
    `-Dmd5search.showWorkerRanges=true` OFF during official benchmarks.
 4. For speedup, thread efficiency and architecture overhead calculations, place
-   the Assignment 1 raw CSV at `benchmark\a1_performance_runs.csv` (or pass
+   the Assignment 1 raw CSV at `benchmark\results\A1\a1_performance_runs.csv` (or pass
    `-BaselineCsv <path>`). Do not overwrite A1 raw data with A2 output files.
 
 Run from the project root directory:
@@ -263,11 +263,18 @@ threads/server; Config B/C: 1,2,3,4,5,6,8,10 threads/server), 3 repetitions each
 with 1 warm-up run per password length excluded from statistics. Official raw
 results, per-server data, failure records, logs and summary metrics (including
 end-to-end time, result latency, cancellation acknowledgement time and partition
-coverage validation) are written under `benchmark\`:
-- Master files: `performance_runs.csv`, `performance_server_results.csv`,
-  `performance_failures.csv`, `performance_summary.csv`, and
-  `assignment1_baseline_summary.csv`.
-- Per-session archives and logs: `benchmark\results\`.
+coverage validation) are written under `benchmark\results\`:
+- Assignment 1 input: `A1\a1_performance_runs.csv`.
+- Assignment 2 per-session run and server CSVs: `A2\Config_A\sessions\`,
+  `A2\Config_B\sessions\` or `A2\Config_C\sessions\`.
+- Assignment 2 per-session summaries and failure reports: the matching config's
+  `summaries\` folder.
+- Client output logs: the matching config's `logs\` folder.
+- Combined reports across all A2 sessions: `Combined\performance_runs.csv`,
+  `performance_server_results.csv`, `performance_failures.csv`,
+  `performance_summary.csv` (A2 results with comparison metrics) and
+  `assignment1_baseline_summary.csv` (A1 baseline means and standard deviations
+  used in those comparisons).
 
 Notes:
 - Do NOT open active CSV files in Excel while the benchmark is running; Excel
