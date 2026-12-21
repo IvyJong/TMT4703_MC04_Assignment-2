@@ -1,4 +1,5 @@
-/benchmark/performance_summary.csv
-/benchmark/performance_runs.csv
-/benchmark/results/logs/*.txt
+# Keep the benchmark script and Assignment 1 input baseline in Git.
+/benchmark/*
+!/benchmark/run_benchmark.ps1
+!/benchmark/a1_performance_runs.csv
 *.class
