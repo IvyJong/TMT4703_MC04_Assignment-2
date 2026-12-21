@@ -12,27 +12,43 @@ WHAT THE PROGRAMS DO
 - SearchEngine.java checks password candidates. Each server uses it to search
   its assigned part of the work.
 
+========================================================================================================================
 ------------------------------------
-BEFORE RUNNING
+HOW TO RUNNING THE PROGRAM?
 ------------------------------------
 Copy the project folder to
 each laptop. You and your teammate do not need to start everything at exactly
-the same time: start the server or servers first, then run the client.
+the same time: Start the server or servers first, then run the client.
 
-Compile on each laptop that will run the program:
-
-1. Open PowerShell in the project folder.
-2. Go into `src` and compile the Java files:
+Step to run the program:
+1. Compile on each laptop that will run the program:
+2. Open PowerShell/Terminal(VS Code) in the project folder.
+3. Go into `src` and compile the Java files:
 
        cd src
        javac SearchEngine.java DistributedMD5Search.java SearchServer.java
 
-Run the server and client commands below from the `src` folder.
+4. Run the server from the `src` folder with "cd src". Then command for start server of each configuration:
+    - Config A see line 64-65
+    - Config B see line 85-86 for Server 1, & line 90-91 for Server 2
+    - Config C see line 116-117 for Server 1, & 121-122 for Server 2
 
-Find a laptop's LAN IP address for configuration C by running `ipconfig` and
+5. Run the client with "cd src" 1st then follow by: <! Must already started the server>
+    Two ways to run:
+    1. Manually type the 4 arguments
+        <hash> <passwordLength> <serverCount> <threadsPerServer>
+        see line 81 for A,  106 for B, 137 for C  
+
+    2. Run the benchmark scripts. See Line:  <! Must already started the server>
+        - line 258 for benchmark A
+        - line 261 for benchmark B
+        - line 264 for benchmark C 
+========================================================================================================================
+
+/* For Config C Connection between 2 laptop or PC */
+1. Find a laptop's LAN IP address for configuration C by running `ipconfig` and
 looking for **IPv4 Address**. Replace the example IPs below with your actual
 addresses.
-
 -----------------------------------
 WINDOWS FIREWALL
 -----------------------------------
@@ -130,7 +146,6 @@ example IP addresses with the values found using `ipconfig`.
 -----------------------------------------
 CLIENT ARGUMENTS AND ASSIGNED HASHES
 -----------------------------------------
-
 The client command takes these required values:
 
     <hash> <passwordLength> <serverCount> <threadsPerServer>
@@ -210,7 +225,7 @@ Server 2:
 
     java "-Dmd5search.showWorkerRanges=true" SearchServer server-2 1100 2002 127.0.0.1
 
-Keep the client command unchanged. The range format is `[start, end)`, where
+Keep the client command unchanged. The range format is `[start, end]`, where
 `start` is included and `end` is excluded. Use this option for demonstrations;
 leave it off during performance measurements because printing adds overhead.
 
