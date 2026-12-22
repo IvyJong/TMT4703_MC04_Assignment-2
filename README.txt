@@ -60,12 +60,14 @@ Allow the server ports through the firewall on each laptop running a server:
 4. Select **TCP**. Enter the ports used by the server in **Specific local
    ports**, then select **Next**.
 5. Select **Allow the connection**, then **Next**.
-6. Select **Private** and leave **Public** unchecked, then select **Next**.
+6. Select **Private** and leave **Domain** and**Public** unchecked, then select **Next**.
 7. Name the rule `MD5 search server`, then select **Finish**.
 
-For configuration A or C, allow `1099,2001`. For configuration B, allow
-`1099,2001,1100,2002`. Make sure Windows identifies the shared network as
-Private.
+    For configuration A or C, allow `1099,2001`. For configuration B, allow
+    `1099,2001,1100,2002`. Make sure Windows identifies the shared network as
+    Private.
+8. Start Server in Terminal Laptop 1 as Server 1, Laptop 2 as Server 2 using the command at line 
+    131 and 136
 
 
 
@@ -127,12 +129,16 @@ CONFIGURATION C: TWO LAPTOPS, ONE SERVER ON EACH
 On laptop 1:
 
     cd src
-    java SearchServer server-1 1099 2001 192.168.1.25
+    java SearchServer server-1 1099 2001 192.168.1.25 
+
+        ** the 192.168.1.25 will needed to change to your actual IPV4 for laptop 1
 
 On laptop 2:
 
     cd src
     java SearchServer server-2 1099 2001 192.168.1.26
+
+        ** the 192.168.1.26 will needed to change to your actual IPV4 for laptop 2
 
 5. Keep both server terminals open. From either laptop, run the client in its
    separate terminal, using both server addresses:
