@@ -129,7 +129,7 @@ CONFIGURATION C: TWO LAPTOPS, ONE SERVER ON EACH
 On laptop 1:
 
     cd src
-    java SearchServer server-1 1099 2001 192.168.1.25 
+    java SearchServer server-1 1099 2001 192.168.1.25 <10.40.98.13>
 
         ** the 192.168.1.25 will needed to change to your actual IPV4 for laptop 1
 
